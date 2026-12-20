@@ -306,3 +306,11 @@ def test_ladder_preview_shape(env, capsys):
     assert out["ladder"]["steps"] == 2 and len(argv_of(out, "entry")) == 2
     code, out = run(capsys, FakeExchange(), "--mode", "ladder", "--ladder-steps", "5")
     assert code == 1 and "2 or 3" in out["error"]
+
+
+def test_rejected_entry_is_not_reported_as_sent(env, capsys):
+    fx = FakeExchange(reject={"swap place": "This API Key does not have trading permission"})
+    code, out = run(capsys, fx, "--tp", "2R", "--preset", "none", "--confirm")
+    assert code == 1 and out["ok"] is False and out["sent"] is False
+    assert out["steps"] == [] and "Entry failed" in out["errors"][0]
+    assert [w[:2] for w in fx.writes] == [["swap", "place"]]      # one attempt, no exits placed

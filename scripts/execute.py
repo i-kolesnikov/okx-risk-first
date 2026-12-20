@@ -510,6 +510,8 @@ def send(preview: dict[str, Any], inst: Instrument, client: OkxClient, *,
     report.update({
         "filled_sz": _s(filled), "planned_sz": _s(planned),
         "fully_filled": filled == planned, "orders": checks,
+        # true only if the exchange accepted at least one order; a rejected entry sent nothing
+        "sent": any(s.get("purpose") not in ("reprice", "cancel_unfilled") for s in steps_done),
         "ok": not report["errors"] and filled > 0
         and all(k["builder_code_on_order"] and k["clOrdId_has_rf_prefix"] for k in checks if k["ordId"]),
         "follow_up": preview.get("follow_up", []),
