@@ -101,6 +101,12 @@ python3 scripts/size.py --inst BTC-USDT-SWAP --side short --stop=-1.5% --tp 50%r
 
 # Is a new trade allowed right now?
 python3 scripts/guard.py --inst SOL-USDT-SWAP --side long --risk-pct 1 --leverage 3
+
+# Daily risk report
+python3 scripts/daily_check.py
+
+# Hedge quote for 50 SOL held on spot (quote only)
+python3 scripts/hedge_quote.py --asset SOL --qty 50 --max-drawdown 20% --horizon 30
 ```
 
 Write values that start with a minus as `--stop=-2%`.
@@ -113,6 +119,8 @@ Write values that start with a minus as `--stop=-2%`.
 | `scripts/targets.py` | READ | Convert one target or stop between formats |
 | `scripts/guard.py` | READ | Account limits before a new entry |
 | `scripts/liq_check.py` | READ | Liquidation price by OKX position tiers vs the stop |
+| `scripts/daily_check.py` | READ | Day PnL, what is left of the limits, open risk, missing stops |
+| `scripts/hedge_quote.py` | READ | Put, collar and perp-short quotes for a spot holding |
 | `scripts/execute.py` | READ | Preview: guard + sizer + liquidation + the exact commands |
 | `scripts/execute.py --confirm` | **WRITE** | Sends the previewed orders. Only after an explicit yes |
 
@@ -214,6 +222,20 @@ Then ask: "Send this order?" Send only on a clear yes.
 | `post_only` | one maker limit at the best bid/ask or `--entry` |
 | `ladder` | 2 to 3 maker limits that follow the price (`--ladder-steps`, `--timeout`, `--max-chase-pct`); `--fallback-market` sends the rest at market after the timeout |
 
+## Daily check
+
+Run `daily_check.py` at the start of a session and whenever the user asks "how am I doing" or
+"can I trade". Report: PnL of the UTC day and what is left of the daily limit, open positions
+with their risk to the stop, total open risk against the limit, loss-streak status, and the
+`actions` list. A position without a stop comes first: propose a stop for it.
+
+## Hedging a spot holding
+
+`hedge_quote.py` compares a protective put, a collar and a perp short: cost in $ and % per
+year, break-even, maximum loss, upside given up, funding. It only quotes. Show every variant
+with its liquidity warnings (`wide_spread`, `no_quotes`, `no_volume`, `thin_book`) and let the
+user choose; details in [`references/hedge-playbook.md`](references/hedge-playbook.md).
+
 ## Edge cases
 
 - **Account in Spot mode** (`account_spot_mode`): swaps cannot be traded; the user switches the
@@ -235,6 +257,7 @@ Then ask: "Send this order?" Send only on a clear yes.
 
 - [`references/sizing.md`](references/sizing.md): formulas for spot, linear and inverse contracts.
 - [`references/guard-rules.md`](references/guard-rules.md): every limit and how its state is computed.
+- [`references/hedge-playbook.md`](references/hedge-playbook.md): put, collar and perp hedge, linear and inverse options.
 
 ## Disclaimer
 
