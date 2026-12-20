@@ -758,7 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--equity", help="Override account equity in USD")
     p.add_argument("--mmr", help="Maintenance margin ratio for the liquidation estimate")
     p.add_argument("--max-risk-pct", default=str(HARD_MAX_RISK_PCT))
-    p.add_argument("--profile", default="demo", help="okx CLI profile (demo only)")
+    p.add_argument("--profile", default="", help="okx CLI profile name; empty = CLI default profile (always --demo)")
     return p
 
 

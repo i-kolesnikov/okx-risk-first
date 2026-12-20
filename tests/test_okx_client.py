@@ -76,6 +76,11 @@ def test_missing_binary_is_reported(monkeypatch):
         OkxClient(okx_bin="okx-binary-that-does-not-exist").run(["market", "ticker", "SOL-USDT-SWAP"])
 
 
+def test_default_profile_omits_flag():
+    line = OkxClient().command_line(["account", "balance"])
+    assert line == ["okx", "--demo", "account", "balance", "--json"]
+
+
 def test_bad_profile_name():
     with pytest.raises(OkxSafetyError):
         OkxClient(profile="demo --live")

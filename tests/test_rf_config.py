@@ -9,7 +9,7 @@ def test_defaults_without_a_file(monkeypatch, tmp_path):
     monkeypatch.delenv("OKX_AI_BUILDER_CODE", raising=False)
     monkeypatch.setattr(rf_config, "SKILL_ROOT", tmp_path)
     cfg = load_config()
-    assert cfg["config_file"] is None and cfg["profile"] == "demo" and cfg["builder_code"] == ""
+    assert cfg["config_file"] is None and cfg["profile"] == "" and cfg["builder_code"] == ""
     assert cfg["risk"]["risk_per_trade_pct"] == 1.0 and cfg["risk"]["max_open_positions"] == 3
 
 
@@ -60,7 +60,7 @@ def test_fallback_parser_for_python_310(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_tomllib)
     text = (rf_config.SKILL_ROOT / "config.example.toml").read_text()
     data = parse_toml(text)
-    assert data["profile"] == "demo" and data["builder_code"] == ""
+    assert data["profile"] == "" and data["builder_code"] == ""
     assert data["risk"]["allow_averaging_down"] is False and data["risk"]["leverage_block"] == 20
     assert data["sizing"]["atr_stop_bar"] == "4H" and data["liquidation"]["safety_buffer_pct"] == 10.0
     with pytest.raises(ConfigError):

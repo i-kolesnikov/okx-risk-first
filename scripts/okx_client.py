@@ -1,7 +1,7 @@
 """Thin wrapper around the OKX Agent Trade Kit CLI (``okx``).
 
 This module is the single point where the skill talks to the exchange.
-Every call runs ``okx --profile <profile> --demo <command...> --json`` in a
+Every call runs ``okx [--profile <profile>] --demo <command...> --json`` in a
 subprocess and returns the parsed JSON (the OKX ``data`` array).
 
 Safety rules enforced here:
@@ -99,12 +99,14 @@ def replay_name(args: Sequence[str]) -> str:
 class OkxClient:
     def __init__(
         self,
-        profile: str = "demo",
+        profile: str = "",
         okx_bin: str = "okx",
         replay_dir: str | os.PathLike[str] | None = None,
         timeout: float = 30.0,
     ) -> None:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", profile):
+        # Empty profile = the CLI's default profile (plain ``okx --demo ...``).
+        profile = profile or ""
+        if profile and not re.fullmatch(r"[A-Za-z0-9_.-]+", profile):
             raise OkxSafetyError(f"Invalid profile name '{profile}'")
         self.profile = profile
         self.okx_bin = okx_bin
@@ -131,7 +133,8 @@ class OkxClient:
             )
 
     def command_line(self, args: Sequence[str]) -> list[str]:
-        return [self.okx_bin, "--profile", self.profile, "--demo", *args, "--json"]
+        head = [self.okx_bin, "--profile", self.profile] if self.profile else [self.okx_bin]
+        return [*head, "--demo", *args, "--json"]
 
     def run(self, args: Sequence[str], allow_write: bool = False) -> Any:
         """Run one okx command and return its parsed JSON output."""

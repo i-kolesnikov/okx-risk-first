@@ -14,7 +14,7 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS: dict[str, Any] = {
     "builder_code": "",
-    "profile": "demo",
+    "profile": "",
     "risk": {
         "risk_per_trade_pct": 1.0,
         "max_risk_per_trade_pct": 3.0,

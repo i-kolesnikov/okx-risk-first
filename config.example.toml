@@ -5,8 +5,9 @@
 # The env variable OKX_AI_BUILDER_CODE overrides it. It is public attribution, not a credential.
 builder_code = ""
 
-# okx CLI profile. Demo only in this version.
-profile = "demo"
+# okx CLI profile name. Empty = the CLI's default profile (`okx --demo ...`).
+# Every call is sent with --demo regardless of the profile.
+profile = ""
 
 [risk]
 risk_per_trade_pct = 1.0          # default risk per trade, % of equity

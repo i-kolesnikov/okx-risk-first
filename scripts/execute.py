@@ -234,7 +234,7 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
     preview: dict[str, Any] = {
         "ok": not blocked, "blocked": blocked, "block_reasons": blocks, "warnings": warnings,
         "stage": "preview", "confirm_required": True, "sent": False,
-        "mode": mode, "profile": client.profile, "demo": True,
+        "mode": mode, "profile": client.profile or "default", "demo": True,
         "builder_code": code or None,
         "plan": plan,
         "guard": {k: guard_res[k] for k in ("day", "streak", "open")},
