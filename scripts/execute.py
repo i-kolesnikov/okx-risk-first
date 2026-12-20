@@ -405,6 +405,8 @@ def send(preview: dict[str, Any], inst: Instrument, client: OkxClient, *,
     except (OkxError, ExecutionError) as exc:
         report["errors"].append(f"Entry failed: {exc}")
         report["ok"] = False
+        # a rejected entry sent nothing (a leverage change, if any, is still listed in steps)
+        report["sent"] = any(s.get("purpose") == "entry" for s in steps_done)
         _cancel_live(client, inst, entries, steps_done, report)
         return report
 
