@@ -1,0 +1,83 @@
+[
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797782400000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797753600000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797724800000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797696000000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797667200000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797638400000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797609600000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797580800000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ },
+ {
+  "formulaType": "withRate",
+  "fundingRate": "0.0001",
+  "fundingTime": "1797552000000",
+  "instId": "SOL-USDT-SWAP",
+  "instType": "SWAP",
+  "method": "current_period",
+  "realizedRate": "0.0001"
+ }
+]
