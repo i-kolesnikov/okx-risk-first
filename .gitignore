@@ -1,0 +1,11 @@
+# never commit real settings or credentials
+config.toml
+.env
+*.pem
+*.key
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
