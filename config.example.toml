@@ -6,7 +6,7 @@
 builder_code = ""
 
 # okx CLI profile name. Empty = the CLI's default profile (`okx --demo ...`).
-# Every call is sent with --demo regardless of the profile.
+# Every call is sent with --demo unless live mode is on (see [live]) and --live is passed.
 profile = ""
 
 # Trade preset used when --preset is not given. The skill is built for intraday and
@@ -61,3 +61,12 @@ equity_ccy = "USDT"               # balance used as the deposit in single-curren
 [stop]
 default_atr_mult = 1.5            # no --stop given: 1.5 x ATR(14) of the entry timeframe
 min_atr_mult_warn = 0.5           # warn if the stop is closer than 0.5 x ATR
+
+# Live trading with real money. OFF by default.
+# Live is used only when BOTH are true: enabled = true here AND the command carries --live.
+# Without --live every command still goes to the demo account. Turn this on yourself;
+# an agent must never edit it. Every live order still needs its own confirmation.
+[live]
+enabled = false
+profile = ""                      # okx CLI profile with the live keys; empty = [profile] above
+max_risk_per_trade_pct = 1.0      # per-trade risk cap on the live account (never above the cap in [risk])

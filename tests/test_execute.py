@@ -16,8 +16,8 @@ class FakeExchange(OkxClient):
     """Reads come from the recorded fixtures; writes are simulated in memory."""
 
     def __init__(self, fill="full", pos_mode="long_short_mode", reject=None, bids=None,
-                 reject_ord_type=None):
-        super().__init__(profile="demo", replay_dir=FIXTURES)
+                 reject_ord_type=None, live=False, profile="demo"):
+        super().__init__(profile=profile, replay_dir=FIXTURES, live=live)
         self.fill, self.pos_mode, self.reject = fill, pos_mode, reject or {}
         self.reject_ord_type = reject_ord_type or {}
         self.writes: list[list[str]] = []

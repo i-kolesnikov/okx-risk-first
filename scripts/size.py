@@ -30,7 +30,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okx_client import OkxClient, OkxError, inst_type_of  # noqa: E402
-from rf_config import ConfigError, load_config, resolve_preset  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, environment_fields, load_config, resolve_preset, select_environment,
+)
 from targets import (  # noqa: E402
     D,
     TargetError,
@@ -898,6 +900,7 @@ def add_trade_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--stop-buffer-atr",
                    help="Structure stop: push the --stop price level away by k x ATR (0.1-0.2)")
     p.add_argument("--config", help="Path to config.toml")
+    p.add_argument("--live", action="store_true", help="Use the live account. Works only with [live] enabled = true in config.toml")
 
 
 def build_request(
@@ -941,7 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--atr-bar", help="Entry timeframe for ATR stops (default: config, 4H)")
     p.add_argument("--equity", help="Override account equity in USD")
     p.add_argument("--mmr", help="Maintenance margin ratio for the liquidation estimate")
-    p.add_argument("--profile", help="okx CLI profile name (default: config; always --demo)")
+    p.add_argument("--profile", help="okx CLI profile name (default: config)")
     add_trade_arguments(p)
     return p
 
@@ -956,14 +959,14 @@ def main(argv: list[str] | None = None) -> int:
         inst_type_of(args.inst)
         lever = D(args.leverage.lower().rstrip("x")) if args.leverage else None
         cfg = load_config(args.config)
-        client = OkxClient(profile=args.profile if args.profile is not None else cfg["profile"])
+        client = OkxClient(**select_environment(cfg, args.live, args.profile))
         mkt = gather_market(
             client, args.inst.upper(), side, args.mgn_mode, args.stop or "",
             args.atr_bar or cfg["sizing"]["atr_stop_bar"], args.equity, lever,
         )
         req = build_request(args, cfg, side=side, entry=args.entry, entry_type=args.entry_type,
                             leverage=lever, mmr=D(args.mmr) if args.mmr else None)
-        result = compute_plan(req, mkt)
+        result = {**environment_fields(args.live), **compute_plan(req, mkt)}
         code = 2 if result["blocked"] else 0
     except (SizeError, TargetError, OkxError, ConfigError) as exc:
         result, code = {"ok": False, "blocked": False, "error": str(exc)}, 1

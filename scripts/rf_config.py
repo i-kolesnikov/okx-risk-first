@@ -41,7 +41,11 @@ DEFAULTS: dict[str, Any] = {
     "liquidation": {"min_liq_to_stop_ratio": 1.5, "safety_buffer_pct": 10.0},
     "sizing": {"atr_stop_bar": "4H", "equity_ccy": "USDT"},
     "stop": {"default_atr_mult": 1.5, "min_atr_mult_warn": 0.5},
+    # Live trading is off unless the user turns it on here AND passes --live per command.
+    "live": {"enabled": False, "profile": "", "max_risk_per_trade_pct": 1.0},
 }
+
+LIVE_BANNER = "LIVE ACCOUNT. REAL MONEY. Every order needs the user's explicit yes."
 PRESET_KEYS = ("risk_pct", "tp", "be_after", "min_rr_warn", "max_target_atr_daily")
 
 
@@ -201,3 +205,49 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
         normalize_be_after(preset.get("be_after", "off"))
     cfg["notes"] = notes
     return cfg
+
+
+def select_environment(cfg: dict[str, Any], live: bool = False,
+                       profile: str | None = None) -> dict[str, Any]:
+    """Pick demo (default) or live and return the keyword arguments for OkxClient.
+
+    Live needs two explicit steps by the user: ``[live] enabled = true`` in config.toml and
+    ``--live`` on the command. In live mode the per-trade risk cap is lowered to
+    ``live.max_risk_per_trade_pct`` (never above the normal cap). ``cfg`` is updated in place.
+    """
+    live_cfg = cfg["live"]
+    if not live:
+        cfg["environment"] = "demo"
+        return {"profile": profile if profile is not None else cfg["profile"], "live": False}
+    if live_cfg.get("enabled") is not True:
+        raise ConfigError(
+            "Live mode is not enabled. The user turns it on themselves: set `enabled = true` "
+            "under [live] in config.toml. Without it every command runs on the demo account."
+        )
+    risk = cfg["risk"]
+    cap = Decimal(str(live_cfg.get("max_risk_per_trade_pct", 1.0)))
+    if cap <= 0:
+        raise ConfigError("live.max_risk_per_trade_pct must be positive")
+    cap = min(cap, Decimal(str(risk["max_risk_per_trade_pct"])))
+    risk["max_risk_per_trade_pct"] = float(cap)
+    if Decimal(str(risk["risk_per_trade_pct"])) > cap:
+        risk["risk_per_trade_pct"] = float(cap)
+    for name, preset in cfg["presets"].items():
+        if Decimal(str(preset["risk_pct"])) > cap:
+            preset["risk_pct"] = float(cap)
+            cfg["notes"].append(f"presets.{name}.risk_pct is clamped to the live cap of {cap}%")
+    cfg["environment"] = "live"
+    chosen = profile if profile is not None else (live_cfg.get("profile") or cfg["profile"])
+    return {"profile": chosen, "live": True}
+
+
+def environment_fields(live: bool) -> dict[str, Any]:
+    """Fields every script adds to its JSON so the account in use is never ambiguous."""
+    if live:
+        return {"environment": "live", "banner": LIVE_BANNER}
+    return {"environment": "demo"}
+
+
+def check_client_environment(client: Any, live: bool) -> None:
+    if bool(getattr(client, "live", False)) != bool(live):
+        raise ConfigError("Client environment does not match the --live flag")

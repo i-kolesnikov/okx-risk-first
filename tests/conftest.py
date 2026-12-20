@@ -31,6 +31,12 @@ def make_market(inst_file: str, fee_file: str, *, bid: str, ask: str, equity: st
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Position tiers that are not recorded fall back locally instead of calling OKX."""
+    monkeypatch.setenv("OKX_RF_PUBLIC_API", "http://127.0.0.1:9")
+
+
 @pytest.fixture
 def replay_env(monkeypatch):
     monkeypatch.setenv("OKX_RF_REPLAY_DIR", str(FIXTURES))

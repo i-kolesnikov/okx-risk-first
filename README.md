@@ -9,7 +9,7 @@ account limits, shows a preview and sends the order with an attached stop-loss o
 
 Built for intraday and swing trading, not scalping. `1R` = distance from entry to stop = the money at risk.
 
-> Demo account only in this version. Not financial advice, see the [disclaimer](#disclaimer).
+> Demo account by default; live trading is an explicit opt-in, see [Live mode](#live-mode). Not financial advice, see the [disclaimer](#disclaimer).
 
 ![Sizer output on recorded demo-account data](assets/demo-preview.png)
 
@@ -122,10 +122,37 @@ Edit the defaults in `config.toml`.
 | Adding to a losing position | off | block |
 | Liquidation vs stop | closer than 1.5 stop distances | block |
 | Confirmation | every order | nothing is sent without `--confirm` |
+| Live account | off | needs `[live] enabled = true` and `--live`; risk cap 1% per trade |
 
 Formulas and details: [references/sizing.md](references/sizing.md),
 [references/guard-rules.md](references/guard-rules.md),
 [references/hedge-playbook.md](references/hedge-playbook.md). Agent instructions: [SKILL.md](SKILL.md).
+
+## Live mode
+
+Off by default. Every command goes to the demo account unless **both** are true: `config.toml`
+has `[live] enabled = true` and the command carries `--live`. `--live` without the setting is an
+error; the setting without `--live` stays on demo.
+
+```toml
+[live]
+enabled = true                    # you set this yourself
+profile = ""                      # okx CLI profile with the live keys; empty = default
+max_risk_per_trade_pct = 1.0
+```
+
+```bash
+python3 scripts/daily_check.py --live
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live            # preview
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live --confirm  # send
+```
+
+- Every JSON output names its account (`"environment": "demo"` or `"live"`); live previews start
+  with a `LIVE ACCOUNT. REAL MONEY.` banner.
+- Every order still needs its own confirmation (`--confirm`), and all guard limits apply.
+- Per-trade risk on the live account is capped by `live.max_risk_per_trade_pct` (default 1%).
+- Live mode is covered by tests with a simulated exchange only. It has **not** been run against
+  a real live account by the author. Run your setup on demo first and start small.
 
 ## Verified on the OKX demo account
 
@@ -151,7 +178,7 @@ account (`tests/fixtures/`).
 
 ## Limitations
 
-- Demo only: there is no live mode in this version.
+- Live mode has not been exercised on a real account, only in tests with a simulated exchange.
 - The move to break-even is not automatic. The script prints the trigger price and the command;
   the stop is amended after you agree.
 - `hedge_quote.py` only quotes, it does not place option orders. Option fees are not included.

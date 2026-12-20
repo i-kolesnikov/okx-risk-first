@@ -8,7 +8,7 @@
 
 适用于日内和波段交易，不适用于剥头皮。`1R` = 入场价到止损价的距离 = 承担的风险金额。
 
-> 当前版本仅支持模拟盘。本项目不构成投资建议，见[免责声明](#免责声明)。
+> 默认使用模拟盘；实盘交易需要显式开启，见[实盘模式](#实盘模式)。本项目不构成投资建议，见[免责声明](#免责声明)。
 
 ![基于模拟盘录制数据的仓位计算输出](assets/demo-preview.png)
 
@@ -119,10 +119,36 @@ BTC？”、“我今天还能交易吗？”、“帮我对冲 50 个 SOL”。
 | 给亏损仓位加仓 | 关闭 | 拦截 |
 | 强平价与止损 | 距离小于 1.5 倍止损距离 | 拦截 |
 | 确认 | 每一笔订单 | 没有 `--confirm` 不会发送 |
+| 实盘账户 | 关闭 | 需要 `[live] enabled = true` 和 `--live`；单笔风险上限 1% |
 
 公式与细节：[references/sizing.md](references/sizing.md)、
 [references/guard-rules.md](references/guard-rules.md)、
 [references/hedge-playbook.md](references/hedge-playbook.md)。给智能体的说明：[SKILL.md](SKILL.md)。
+
+## 实盘模式
+
+默认关闭。只有**同时**满足两个条件，命令才会发往实盘：`config.toml` 中设置了
+`[live] enabled = true`，并且命令带有 `--live`。只有 `--live` 而没有该设置会报错；只有设置而没有
+`--live` 仍然走模拟盘。
+
+```toml
+[live]
+enabled = true                    # 由你自己开启
+profile = ""                      # 存放实盘密钥的 okx CLI profile；留空 = 默认
+max_risk_per_trade_pct = 1.0
+```
+
+```bash
+python3 scripts/daily_check.py --live
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live            # 预览
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live --confirm  # 发送
+```
+
+- 每个 JSON 输出都会标明账户（`"environment": "demo"` 或 `"live"`）；实盘预览以
+  `LIVE ACCOUNT. REAL MONEY.` 横幅开头。
+- 每一笔订单仍需单独确认（`--confirm`），所有 Guard 限额照常生效。
+- 实盘单笔风险受 `live.max_risk_per_trade_pct` 限制（默认 1%）。
+- 实盘模式目前只通过模拟交易所的测试验证，作者**没有**在真实实盘账户上运行过。请先在模拟盘跑通你的配置，并从小仓位开始。
 
 ## 已在 OKX 模拟盘验证
 
@@ -146,7 +172,7 @@ python3 -m pytest -q
 
 ## 局限
 
-- 仅模拟盘：当前版本没有实盘模式。
+- 实盘模式未在真实账户上验证，只在模拟交易所的测试中验证过。
 - 止损移到保本不是自动的。脚本会给出触发价和命令，经你同意后再修改止损。
 - `hedge_quote.py` 只报价，不下期权订单，也未计入期权手续费。模拟盘的期权盘口经常为空，
   此时按标记价报价并给出提醒。

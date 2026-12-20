@@ -2,12 +2,17 @@
 
 This module is the single point where the skill talks to the exchange.
 Every call runs ``okx [--profile <profile>] --demo <command...> --json`` in a
-subprocess and returns the parsed JSON (the OKX ``data`` array).
+subprocess and returns the parsed JSON (the OKX ``data`` array). A client built
+with ``live=True`` sends ``--live`` instead of ``--demo``.
 
 Safety rules enforced here:
 
-* Demo only. ``--demo`` is always passed, so even a mis-named profile cannot
-  reach the live exchange. ``--live`` is rejected.
+* Demo by default. ``--demo`` is always passed, so even a mis-named profile
+  cannot reach the live exchange. The live exchange is reached only by a client
+  created with ``live=True``; the scripts create one only when the config has
+  ``[live] enabled = true`` and the command carries ``--live``
+  (see ``rf_config.select_environment``). Callers can never pass ``--live`` or
+  ``--demo`` as a command argument.
 * Read-only by default. Write commands (orders, leverage changes, ...) are
   refused unless the caller passes ``allow_write=True``. Only ``execute.py``
   does that, and only after the user confirmed the preview.
@@ -103,12 +108,14 @@ class OkxClient:
         okx_bin: str = "okx",
         replay_dir: str | os.PathLike[str] | None = None,
         timeout: float = 30.0,
+        live: bool = False,
     ) -> None:
         # Empty profile = the CLI's default profile (plain ``okx --demo ...``).
         profile = profile or ""
         if profile and not re.fullmatch(r"[A-Za-z0-9_.-]+", profile):
             raise OkxSafetyError(f"Invalid profile name '{profile}'")
         self.profile = profile
+        self.live = bool(live)
         self.okx_bin = okx_bin
         self.timeout = timeout
         replay = replay_dir if replay_dir is not None else os.environ.get(REPLAY_ENV)
@@ -118,10 +125,9 @@ class OkxClient:
     def _check(self, args: Sequence[str], allow_write: bool) -> None:
         if not args or any(not isinstance(a, str) for a in args):
             raise OkxSafetyError("Command must be a non-empty list of strings")
-        if "--live" in args:
-            raise OkxSafetyError("Live trading is disabled: this skill runs on the demo profile only")
-        if any(a in ("--profile", "--demo", "--json") for a in args):
-            raise OkxSafetyError("--profile/--demo/--json are set by the client, do not pass them")
+        if any(a in ("--profile", "--demo", "--live", "--json") for a in args):
+            raise OkxSafetyError(
+                "--profile/--demo/--live/--json are set by the client, do not pass them")
         words = tuple(a for a in args if not a.startswith("--"))
         for bad in _FORBIDDEN:
             if words[: len(bad)] == bad:
@@ -134,7 +140,11 @@ class OkxClient:
 
     def command_line(self, args: Sequence[str]) -> list[str]:
         head = [self.okx_bin, "--profile", self.profile] if self.profile else [self.okx_bin]
-        return [*head, "--demo", *args, "--json"]
+        return [*head, "--live" if self.live else "--demo", *args, "--json"]
+
+    @property
+    def environment(self) -> str:
+        return "live" if self.live else "demo"
 
     def run(self, args: Sequence[str], allow_write: bool = False) -> Any:
         """Run one okx command and return its parsed JSON output."""

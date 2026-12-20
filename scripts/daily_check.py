@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import guard as guard_mod  # noqa: E402
 from okx_client import OkxClient, OkxError  # noqa: E402
-from rf_config import ConfigError, load_config  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, check_client_environment, environment_fields, load_config, select_environment,
+)
 from size import SizeError  # noqa: E402
 from targets import TargetError  # noqa: E402
 
@@ -79,15 +81,19 @@ def build_report(state: dict[str, Any], limits: dict[str, Any], now_ms: int) -> 
 def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
     p = argparse.ArgumentParser(description="Daily risk report (prints JSON).")
     p.add_argument("--config")
+    p.add_argument("--live", action="store_true", help="Use the live account. Works only with [live] enabled = true in config.toml")
     p.add_argument("--now-ms", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     try:
         cfg = load_config(args.config)
-        client = client or OkxClient(profile=cfg["profile"])
+        env = select_environment(cfg, args.live)
+        client = client or OkxClient(**env)
+        check_client_environment(client, args.live)
         state = guard_mod.collect_state(client, cfg["sizing"]["equity_ccy"])
         now_ms = int(args.now_ms) if args.now_ms else int(time.time() * 1000)
         result = build_report(state, dict(cfg["risk"]), now_ms)
         result["config_notes"] = cfg["notes"]
+        result = {**environment_fields(args.live), **result}
         code = 2 if result["blocked"] else 0
     except (SizeError, TargetError, OkxError, ConfigError) as exc:
         result, code = {"ok": False, "blocked": False, "error": str(exc)}, 1

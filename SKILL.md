@@ -37,8 +37,11 @@ user comes from the JSON a script printed.
 3. **Never calculate yourself.** Size, prices, risk, R:R, liquidation: scripts only.
 4. **Never touch credentials or money movement.** No reading, printing or editing of
    `~/.okx/config.toml`, no `okx config show`, no API keys in chat, no transfers, no withdrawals.
-5. **Demo by default.** Every call is sent with `--demo`. The first week of use is demo only.
-   This version has no live mode; do not add `--live`.
+5. **Demo by default, live only by explicit opt-in.** Without `--live` every call goes to the
+   demo account. Live works only when the user has set `[live] enabled = true` in `config.toml`
+   themselves **and** the command carries `--live`. Never edit that setting, and never add
+   `--live` unless the user asked for the live account in this conversation. See
+   [Live mode](#live-mode).
 6. **Orders go through the `okx` CLI only**, never through the MCP order tools: only the CLI
    carries the AI Builder Code (`--aiBuilderCode`). The scripts do this for you.
 7. **A block is a block.** If a script returns `"blocked": true`, do not send, do not work
@@ -184,6 +187,8 @@ profit needs; if the risk is above the limit the trade is blocked and alternativ
 | Target beyond the nearest strong level (`--levels`) | | warning |
 | Target beyond 3 x ATR(14, 1D), intraday | | warning |
 | Position without a stop | | flagged, offer to place a stop |
+| Risk per trade on the live account | 1% (`live.max_risk_per_trade_pct`) | block above it |
+| Live account | off | error unless `[live] enabled = true` and `--live` |
 
 Use `--force-rr` and `--allow-averaging` only when the user asks for it in their own words after
 you explained the block.
@@ -199,7 +204,7 @@ Show, from the JSON only:
 - each target: share, price, % move, R, net profit; trailing tranches with their callback;
 - R:R to the last take-profit, break-even plan;
 - every warning and block reason with its message;
-- that this is the **demo** account.
+- the account: **demo**, or the **LIVE** banner first if `environment` is `live`.
 
 Then ask: "Send this order?" Send only on a clear yes.
 
@@ -221,6 +226,32 @@ Then ask: "Send this order?" Send only on a clear yes.
 | `market` | market order (default) |
 | `post_only` | one maker limit at the best bid/ask or `--entry` |
 | `ladder` | 2 to 3 maker limits that follow the price (`--ladder-steps`, `--timeout`, `--max-chase-pct`); `--fallback-market` sends the rest at market after the timeout |
+
+## Live mode
+
+Real money. Off by default.
+
+- **Two switches, both the user's.** `[live] enabled = true` in `config.toml` (the user edits
+  it; you do not) and `--live` on the command. With only one of them nothing reaches the live
+  account: `--live` without the setting is an error, the setting without `--live` stays demo.
+- **Use `--live` on every script of the same trade**, including `guard.py`, `daily_check.py`
+  and `size.py`, so that limits and equity come from the live account.
+- **Every JSON says where it ran**: `"environment": "demo"` or `"environment": "live"` plus a
+  `banner`. In live mode start your preview with the banner, in capitals, before any number.
+- **Confirmation per order.** Ask "Send this order on the LIVE account with real money?" and
+  send only on a clear yes for this exact order, by adding `--confirm`. A yes given for a demo
+  order, for an earlier order or "do as you see fit" is not a yes.
+- **All guard limits apply**, and the per-trade risk is capped lower:
+  `live.max_risk_per_trade_pct` (default 1%). Do not propose `--force-rr` or
+  `--allow-averaging` on the live account yourself.
+- **Recommend demo first.** If the user has not run the same kind of trade on demo, say so once.
+- If the user did not say "live" for this trade, run it on demo.
+
+```bash
+python3 scripts/daily_check.py --live
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live            # preview
+python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live --confirm  # after the yes
+```
 
 ## Daily check
 

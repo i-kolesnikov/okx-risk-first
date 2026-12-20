@@ -41,7 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guard as guard_mod  # noqa: E402
 from liq_check import check_liquidation, fetch_tiers  # noqa: E402
 from okx_client import OkxClient, OkxError  # noqa: E402
-from rf_config import ConfigError, load_config  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, check_client_environment, environment_fields, load_config, select_environment,
+)
 from size import (  # noqa: E402
     Instrument, SizeError, add_trade_arguments, build_request, compute_plan, gather_market,
 )
@@ -243,10 +245,12 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
     warnings = [w for w in warnings if w["code"] != "liquidation_before_stop"]
 
     blocked = bool(blocks)
+    live = bool(getattr(client, "live", False))
     preview: dict[str, Any] = {
+        **environment_fields(live),
         "ok": not blocked, "blocked": blocked, "block_reasons": blocks, "warnings": warnings,
         "stage": "preview", "confirm_required": True, "sent": False,
-        "mode": mode, "profile": client.profile or "default", "demo": True,
+        "mode": mode, "profile": client.profile or "default", "demo": not live,
         "builder_code": code or None,
         "plan": plan,
         "guard": {k: guard_res[k] for k in ("day", "streak", "open")},
@@ -340,8 +344,12 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
                  "exits": [[kind, _s(val)] for kind, val in exits],
                  "single_tp": _s(single_tp) if single_tp is not None else None},
         "follow_up": follow_up,
-        "next": "Show this preview to the user. Send only after an explicit yes, by re-running "
-                "the same command with --confirm.",
+        "next": ("LIVE ACCOUNT, REAL MONEY. Show this preview with the banner first and say "
+                 "plainly that it is the live account. Send only after an explicit yes for this "
+                 "live order, by re-running the same command (with --live) plus --confirm."
+                 if live else
+                 "Show this preview to the user. Send only after an explicit yes, by re-running "
+                 "the same command with --confirm."),
     })
     return preview
 
@@ -564,7 +572,9 @@ def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
     )
     try:
         cfg = load_config(args.config)
-        client = client or OkxClient(profile=cfg["profile"])
+        env = select_environment(cfg, args.live)
+        client = client or OkxClient(**env)
+        check_client_environment(client, args.live)
         preview = build_preview(args, cfg, client)
         if preview["blocked"]:
             result, code = preview, 2
@@ -575,11 +585,14 @@ def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
             report = send(preview, inst, client, timeout=args.timeout, poll=args.poll,
                           fallback_market=args.fallback_market,
                           max_chase_pct=D(args.max_chase_pct))
-            result = {**report, "mode": preview["mode"], "builder_code": preview["builder_code"],
+            result = {**environment_fields(args.live), **report,
+                      "mode": preview["mode"], "builder_code": preview["builder_code"],
                       "plan": preview["plan"]}
             code = 0 if report.get("ok") else 1
     except (SizeError, TargetError, OkxError, ConfigError, ExecutionError) as exc:
         result, code = {"ok": False, "blocked": False, "sent": False, "error": str(exc)}, 1
+        if args.live:
+            result["environment"] = "live"
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code
 

@@ -34,7 +34,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okx_client import OkxClient, OkxError  # noqa: E402
-from rf_config import ConfigError, load_config  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, check_client_environment, environment_fields, load_config, select_environment,
+)
 from size import SizeError, account_equity  # noqa: E402
 from targets import D, TargetError, normalize_side  # noqa: E402
 
@@ -302,14 +304,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-averaging", action="store_true",
                    help="Explicit user override of the no-averaging-down rule")
     p.add_argument("--config")
+    p.add_argument("--live", action="store_true", help="Use the live account. Works only with [live] enabled = true in config.toml")
     p.add_argument("--now-ms", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     try:
         cfg = load_config(args.config)
+        client = OkxClient(**select_environment(cfg, args.live))
         limits = dict(cfg["risk"])
         if args.allow_averaging:
             limits["allow_averaging_down"] = True
-        client = OkxClient(profile=cfg["profile"])
         state = collect_state(client, cfg["sizing"]["equity_ccy"])
         new_trade = None
         if args.inst:
@@ -330,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         result["equity_basis"] = state["equity_basis"]
         result["config_notes"] = cfg["notes"]
+        result = {**environment_fields(args.live), **result}
         code = 2 if result["blocked"] else 0
     except (SizeError, TargetError, OkxError, ConfigError) as exc:
         result, code = {"ok": False, "blocked": False, "error": str(exc)}, 1

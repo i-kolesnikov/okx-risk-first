@@ -36,7 +36,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okx_client import REPLAY_ENV, OkxClient, OkxError  # noqa: E402
-from rf_config import ConfigError, load_config  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, check_client_environment, environment_fields, load_config, select_environment,
+)
 from size import (  # noqa: E402
     Instrument, SizeError, account_equity, fee_rates, liquidation_estimate,
 )
@@ -250,11 +252,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mgn-mode", choices=["cross", "isolated"], default="cross")
     p.add_argument("--equity", help="Override account equity (cross margin)")
     p.add_argument("--config")
+    p.add_argument("--live", action="store_true", help="Use the live account. Works only with [live] enabled = true in config.toml")
     args = p.parse_args(argv)
     try:
         cfg = load_config(args.config)
         side = normalize_side(args.side)
-        client = OkxClient(profile=cfg["profile"])
+        client = OkxClient(**select_environment(cfg, args.live))
         inst_row = client.instrument(args.inst.upper())
         inst = Instrument.from_api(inst_row)
         _, taker = fee_rates(client.fees(inst.inst_type), inst_row)
@@ -278,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             min_ratio=D(cfg["liquidation"]["min_liq_to_stop_ratio"]),
             buffer_pct=D(cfg["liquidation"]["safety_buffer_pct"]),
         )
+        result = {**environment_fields(args.live), **result}
         code = 2 if result["blocked"] else 0
     except (SizeError, TargetError, OkxError, ConfigError) as exc:
         result, code = {"ok": False, "blocked": False, "error": str(exc)}, 1

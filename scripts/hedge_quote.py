@@ -29,7 +29,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okx_client import OkxClient, OkxError  # noqa: E402
-from rf_config import ConfigError, load_config  # noqa: E402
+from rf_config import (  # noqa: E402
+    ConfigError, check_client_environment, environment_fields, load_config, select_environment,
+)
 from size import Instrument, SizeError, fee_rates  # noqa: E402
 from targets import D, TargetError, join_signed_values, round_to_step  # noqa: E402
 
@@ -447,6 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--spot-price", help="Override the spot price")
     p.add_argument("--now-ms", type=int, help=argparse.SUPPRESS)
     p.add_argument("--config")
+    p.add_argument("--live", action="store_true", help="Use the live account. Works only with [live] enabled = true in config.toml")
     return p
 
 
@@ -455,7 +458,9 @@ def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
     args = build_parser().parse_args(join_signed_values(raw, ["--max-drawdown", "--cap"]))
     try:
         cfg = load_config(args.config)
-        client = client or OkxClient(profile=cfg["profile"])
+        env = select_environment(cfg, args.live)
+        client = client or OkxClient(**env)
+        check_client_environment(client, args.live)
         result = build_quote(
             client, asset=args.asset, qty=D(args.qty), max_dd=parse_pct(args.max_drawdown),
             horizon_days=args.horizon,
@@ -464,6 +469,7 @@ def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
             perp_leverage=D(args.perp_leverage.lower().rstrip("x")),
             spot_price=D(args.spot_price) if args.spot_price else None,
         )
+        result = {**environment_fields(args.live), **result}
         code = 0
     except (HedgeError, OkxError, TargetError, ConfigError, SizeError) as exc:
         result, code = {"ok": False, "error": str(exc)}, 1
