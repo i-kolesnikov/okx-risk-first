@@ -15,8 +15,9 @@ from test_execute import CODE, FakeExchange, env  # noqa: E402,F401
 class SoakExchange(FakeExchange):
     """Adds positions and pending algo orders on top of the order simulator."""
 
-    def __init__(self, existing=None, stuck=False, **kw):
+    def __init__(self, existing=None, stuck=False, no_permission=(), **kw):
         super().__init__(**kw)
+        self.no_permission = set(no_permission)
         self.pos: dict[str, dict] = dict(existing or {})
         self.algos: dict[str, list[dict]] = {}
         self.stuck = stuck
@@ -53,6 +54,9 @@ class SoakExchange(FakeExchange):
             self.algos[inst] = [a for a in self.algos.get(inst, [])
                                 if a["algoId"] != self.opt(args, "--algoId")]
             return [{"sCode": "0"}]
+        if words[:2] == ["swap", "place"] and inst in self.no_permission:
+            self._check(args, allow_write)
+            raise demo_soak.OkxError("Error: This API Key does not have trading permission for the Crypto")
         out = super().run(args, allow_write)
         if words[:2] == ["swap", "place"] and out[0].get("sCode") == "0":
             side = self.opt(args, "--posSide", "net")
@@ -94,11 +98,40 @@ def test_series_opens_a_batch_then_closes_it_and_repeats(env, capsys, tmp_path, 
     assert sum(1 for w in fx.writes if w[:2] == ["swap", "close"]) == 6
 
 
-def test_series_refuses_instruments_that_are_in_use(env, capsys, tmp_path):
-    fx = SoakExchange(existing={"SOL-USDT-SWAP": {"pos": "39.7", "posSide": "long", "mgnMode": "cross"}})
+def test_series_skips_instruments_that_are_in_use(env, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(demo_soak.time, "sleep", lambda s: None)
+    mine = {"pos": "39.7", "posSide": "long", "mgnMode": "cross"}
+    fx = SoakExchange(existing={"SOL-USDT-SWAP": dict(mine)})
+    code, out, lines = soak(capsys, fx, tmp_path, "--count", "3")
+    assert code == 0 and out["instruments_busy"] == ["SOL-USDT-SWAP"]
+    assert out["instruments_used"] == ["BTC-USDT-SWAP"] and out["max_open_test_positions"] == 1
+    assert fx.pos == {"SOL-USDT-SWAP": mine}                     # the owner's position is untouched
+    assert not any("SOL-USDT-SWAP" in w for w in fx.writes)
+
+    all_busy = SoakExchange(existing={"SOL-USDT-SWAP": dict(mine), "BTC-USDT-SWAP": dict(mine)})
+    code, out, lines = soak(capsys, all_busy, tmp_path, "--count", "3", "--log", "")
+    assert code == 1 and "already has a position" in out["error"] and all_busy.writes == []
+
+
+def test_instrument_without_permission_is_replaced_not_counted(env, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(demo_soak.time, "sleep", lambda s: None)
+    fx = SoakExchange(no_permission={"SOL-USDT-SWAP"})
     code, out, lines = soak(capsys, fx, tmp_path, "--count", "4")
-    assert code == 1 and "already have a position" in out["error"]
-    assert fx.writes == [] and lines == [] and "SOL-USDT-SWAP" in fx.pos
+    assert code == 0, out
+    assert out["cycles"] == 4 and out["sent"] == 4 and out["passed"] == 4
+    assert out["instruments_unavailable"] == ["SOL-USDT-SWAP"]
+    assert out["instruments_used"] == ["BTC-USDT-SWAP"]
+    skipped = [x for x in lines if x["n"] is None]
+    assert len(skipped) == 1 and skipped[0]["result"] == "instrument_unavailable"
+    assert [x["n"] for x in lines if x["n"]] == [1, 2, 3, 4]
+
+
+def test_series_stops_when_nothing_can_be_traded(env, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(demo_soak.time, "sleep", lambda s: None)
+    fx = SoakExchange(no_permission={"SOL-USDT-SWAP", "BTC-USDT-SWAP"})
+    code, out, lines = soak(capsys, fx, tmp_path, "--count", "4")
+    assert code == 1 and out["sent"] == 0 and "no candidate instrument" in out["stopped"] and "permission" in out["stopped"]
+    assert fx.pos == {}
 
 
 def test_series_stops_when_a_batch_cannot_be_closed(env, capsys, tmp_path, monkeypatch):

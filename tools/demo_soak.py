@@ -120,8 +120,12 @@ def one_cycle(client: OkxClient, cfg: dict[str, Any], index: int, inst_id: str, 
                               fallback_market=False, max_chase_pct=D("0.3"))
         orders = report.get("orders") or []
         steps = report.get("steps") or []
+        placed = any(o.get("ordId") for o in orders)
+        errors = report.get("errors") or []
+        unavailable = not placed and any("permission" in e.lower() for e in errors)
         rec.update(
-            result="sent", run_id=report.get("run_id"), filled_sz=report.get("filled_sz"),
+            result="sent" if placed else ("instrument_unavailable" if unavailable else "entry_failed"),
+            run_id=report.get("run_id"), filled_sz=report.get("filled_sz"),
             avg_px=orders[0].get("avgPx") if orders else None,
             entry_clOrdId=orders[0].get("clOrdId") if orders else None,
             checks={
@@ -154,59 +158,91 @@ def close_cycle(client: OkxClient, cfg: dict[str, Any], rec: dict[str, Any], hed
 
 def run_series(client: OkxClient, cfg: dict[str, Any], *, count: int, insts: list[str], risk: str,
                log_path: Path | None, batch: int = 5, pause: float = 1.0, settle: float = 1.0,
-               max_blocks_in_a_row: int = 5) -> dict[str, Any]:
+               max_failures_in_a_row: int = 5) -> dict[str, Any]:
+    """Run ``count`` trades in batches. ``insts`` is a candidate pool: an instrument whose entry
+    the exchange refuses for lack of permission is dropped and the next candidate takes its slot.
+    """
     require_demo(client)
     if not cfg["builder_code"]:
         raise SoakError("No AI Builder Code: set builder_code in config.toml or OKX_AI_BUILDER_CODE")
-    if batch < 1 or batch > len(insts):
-        raise SoakError(f"--batch {batch} needs at least {batch} different instruments")
+    if batch < 1:
+        raise SoakError("--batch must be at least 1")
     busy = [i for i in insts if open_position(client, i) or pending_algos(client, i)]
-    if busy:
-        raise SoakError(f"These instruments already have a position or algo orders: {busy}. "
-                        "Pick others or pass --flatten-first.")
+    pool = [i for i in insts if i not in busy]
+    if not pool:
+        raise SoakError(f"Every candidate already has a position or algo orders: {busy}")
     hedge = client.account_config().get("posMode") == "long_short_mode"
     records: list[dict[str, Any]] = []
-    blocks = 0
+    unavailable: list[str] = []
+    failures = 0
     stopped = None
+    last_drop = ""
     n = 0
+
+    def write(rec: dict[str, Any]) -> None:
+        records.append(rec)
+        if log_path:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
     while n < count and not stopped:
         group: list[dict[str, Any]] = []
-        for slot in range(min(batch, count - n)):
-            n += 1
-            rec = one_cycle(client, cfg, n, insts[slot], "long" if n % 2 else "short",
-                            VARIANTS[(n - 1) % len(VARIANTS)], risk, hedge, settle)
-            rec["batch"] = (n - 1) // batch + 1
+        queue = list(pool)
+        batch_no = n // batch + 1
+        while len(group) < min(batch, count - n + len(group)) and queue and not stopped:
+            inst_id = queue.pop(0)
+            k = n + 1
+            rec = one_cycle(client, cfg, k, inst_id, "long" if k % 2 else "short",
+                            VARIANTS[(k - 1) % len(VARIANTS)], risk, hedge, settle)
+            rec["batch"] = batch_no
+            if rec["result"] in ("instrument_unavailable", "error"):
+                # refused for lack of permission, or the preview failed (e.g. not listed):
+                # nothing was placed, so the next candidate takes the slot
+                pool.remove(inst_id)
+                unavailable.append(inst_id)
+                last_drop = rec.get("error") or "; ".join(rec.get("errors") or [])
+                close_cycle(client, cfg, rec, hedge)
+                rec["n"] = None                      # does not count as one of the trades
+                write(rec)
+                continue
+            n = k
             group.append(rec)
-            blocks = blocks + 1 if rec.get("result") == "blocked" else 0
+            failures = 0 if rec["result"] == "sent" else failures + 1
+            if failures >= max_failures_in_a_row:
+                stopped = (f"Stopped after {failures} trades in a row that were not sent: "
+                           f"{rec.get('block_codes') or rec.get('errors') or rec.get('error')}")
             time.sleep(pause)
-        open_now = sum(1 for i in insts if open_position(client, i))
+        open_now = sum(1 for r in group if open_position(client, r["inst"]))
         for rec in group:
             rec["open_test_positions_in_batch"] = open_now
             close_cycle(client, cfg, rec, hedge)
-            records.append(rec)
-            if log_path:
-                with log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        if blocks >= max_blocks_in_a_row:
-            stopped = f"Stopped after {blocks} blocked trades in a row: {group[-1].get('block_codes')}"
+            write(rec)
+        if not group and not stopped:
+            stopped = f"Stopped: no candidate instrument could be traded. Last reason: {last_drop}"
         elif any(not r["cleanup"].get("flat") for r in group):
-            stopped = f"Stopped: batch {group[0]['batch']} was not fully closed"
+            stopped = f"Stopped: batch {batch_no} was not fully closed"
         time.sleep(pause)
+    trades = [r for r in records if r["n"] is not None]
     sent = [r for r in records if r.get("result") == "sent"]
     check_names = sorted({k for r in sent for k in r["checks"]})
     return {
-        "ok": len(records) == count and all(r["ok"] for r in records),
-        "environment": "demo", "requested": count, "batch_size": batch, "cycles": len(records),
-        "sent": len(sent), "passed": sum(1 for r in records if r["ok"]),
-        "blocked": sum(1 for r in records if r.get("result") == "blocked"),
-        "errors": sum(1 for r in records if r.get("result") == "error"),
+        "ok": len(trades) == count and all(r["ok"] for r in trades),
+        "environment": "demo", "requested": count, "batch_size": batch, "cycles": len(trades),
+        "sent": len(sent), "passed": sum(1 for r in trades if r["ok"]),
+        "blocked": sum(1 for r in trades if r.get("result") == "blocked"),
+        "entry_failed": sum(1 for r in trades if r.get("result") == "entry_failed"),
+        "errors": sum(1 for r in trades if r.get("result") == "error"),
+        "instruments_used": sorted({r["inst"] for r in sent}),
+        "instruments_unavailable": unavailable, "instruments_busy": busy,
+        "max_open_test_positions": max((r.get("open_test_positions_in_batch", 0) for r in trades),
+                                       default=0),
         "checks": {k: sum(1 for r in sent if r["checks"].get(k)) for k in check_names},
         "orders_placed": sum(len(r.get("steps") or []) for r in sent),
         "failed_cycles": [{"n": r["n"], "inst": r["inst"], "variant": r["variant"],
                            "result": r.get("result"), "error": r.get("error"),
                            "errors": r.get("errors"), "block_codes": r.get("block_codes"),
                            "checks": r.get("checks"), "cleanup": r.get("cleanup")}
-                          for r in records if not r["ok"]],
+                          for r in trades if not r["ok"]],
         "stopped": stopped, "log": str(log_path) if log_path else None,
     }
 
@@ -215,8 +251,12 @@ def main(argv: list[str] | None = None, client: OkxClient | None = None) -> int:
     p = argparse.ArgumentParser(description="Demo soak test (prints JSON). Demo account only.")
     p.add_argument("--count", type=int, default=50)
     p.add_argument("--batch", type=int, default=5, help="Positions opened before they are closed")
-    p.add_argument("--insts", default="XRP-USDT-SWAP,DOGE-USDT-SWAP,ADA-USDT-SWAP,LTC-USDT-SWAP,LINK-USDT-SWAP",
-                   help="One instrument per slot of a batch; must be free of positions")
+    p.add_argument("--insts", default="XRP-USDT-SWAP,BNB-USDT-SWAP,AVAX-USDT-SWAP,DOT-USDT-SWAP,BCH-USDT-SWAP,"
+                           "TRX-USDT-SWAP,ETC-USDT-SWAP,UNI-USDT-SWAP,ATOM-USDT-SWAP,NEAR-USDT-SWAP,"
+                           "FIL-USDT-SWAP,SUI-USDT-SWAP,TON-USDT-SWAP,APT-USDT-SWAP,ARB-USDT-SWAP,"
+                           "OP-USDT-SWAP",
+                   help="Candidate pool. Instruments with a position are skipped; instruments "
+                        "the API key may not trade are dropped and replaced by the next one")
     p.add_argument("--risk", default="0.1%", help="Risk per test trade")
     p.add_argument("--log", default="demo_soak.jsonl")
     p.add_argument("--pause", type=float, default=1.0)
