@@ -116,7 +116,7 @@ Edit the defaults in `config.toml`.
 | R:R to the last take-profit | at least 1.5 | block (`--force-rr` lifts it) |
 | Daily loss | 3% of equity, UTC day | block until the next day |
 | Losing trades in a row | 5 | 4 hour pause |
-| Open positions | 3 | block |
+| Open positions | no cap | warning above 5 |
 | Total open risk | 5% | block |
 | Leverage | above 10x / above 20x | warning / block |
 | Adding to a losing position | off | block |

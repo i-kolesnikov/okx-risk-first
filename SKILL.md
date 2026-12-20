@@ -179,7 +179,7 @@ profit needs; if the risk is above the limit the trade is blocked and alternativ
 | R:R below the preset level | 2 or 3 | warning |
 | Daily loss | 3% of equity, UTC day | block until the next day |
 | Losing trades in a row | 5 | 4 hour pause |
-| Open positions | 3 | block |
+| Open positions | no cap | warning `many_open_positions` when a trade makes more than 5 |
 | Total open risk | 5% | block |
 | Leverage | above 10x / above 20x | warning / block |
 | Adding to a losing position | off | block, `--allow-averaging` only if the user insists |

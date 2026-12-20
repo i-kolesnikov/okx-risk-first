@@ -19,14 +19,14 @@ def report(positions=(), history=(), equity=EQUITY):
 def test_clean_account():
     out = report()
     assert out["ok"] and out["can_open_new_trade"] and out["actions"] == ["No action needed."]
-    assert out["day"]["remaining_usd"] == 150.0 and out["open"]["slots_left"] == 3
+    assert out["day"]["remaining_usd"] == 150.0 and out["open"]["many_positions"] is False
     assert out["open"]["risk_left_pct"] == 5.0 and out["as_of"] == "2026-12-20T14:00:00Z"
 
 
 def test_open_positions_and_their_risk_to_stop():
     # long 600 notional from 60, stop 57 -> 30 USD = 0.6% of equity
     out = report(positions=[position(stop="57", upl="12")])
-    assert out["open"]["count"] == 1 and out["open"]["slots_left"] == 2
+    assert out["open"]["count"] == 1 and out["open"]["warn_above"] == 5
     assert out["open"]["risk_usd"] == 30.0 and out["open"]["risk_pct"] == 0.6
     assert out["open"]["risk_left_pct"] == 4.4
     assert out["positions"][0]["stop"] == 57.0 and out["positions"][0]["has_stop"]
@@ -56,11 +56,15 @@ def test_loss_streak_pause_is_reported():
     assert any("Loss-streak pause" in a for a in out["actions"])
 
 
-def test_position_limit_closes_the_door_without_blocking_the_report():
-    three = [position(inst=f"{c}-USDT-SWAP", stop="59.9") for c in ("SOL", "BTC", "XRP")]
+def test_many_positions_only_raise_a_note():
+    three = [position(inst=f"{c}-USDT-SWAP", sz="1", stop="60.9") for c in ("SOL", "BTC", "XRP")]
     out = report(positions=three)
-    assert out["open"]["slots_left"] == 0 and not out["can_open_new_trade"]
-    assert any("Position limit" in a for a in out["actions"])
+    assert out["can_open_new_trade"] and not out["open"]["many_positions"]
+    six = [position(inst=f"{c}-USDT-SWAP", sz="1", stop="60.9")
+           for c in ("SOL", "BTC", "XRP", "ADA", "DOT", "ETH")]
+    out = report(positions=six)
+    assert out["open"]["many_positions"] and not out["blocked"]
+    assert any("be careful" in a for a in out["actions"])
 
 
 def test_cli(monkeypatch, capsys, replay_env):

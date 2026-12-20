@@ -20,7 +20,7 @@ All defaults live in `config.toml` under `[risk]`.
 | Hard cap per trade | 3% | cannot be raised in the config | block |
 | Daily loss | 3% of equity | realized PnL of positions closed today (UTC) plus unrealized PnL of open ones | block new entries until 00:00 UTC |
 | Loss streak | 5 losing trades in a row | most recent closed positions, newest first | pause for 4 hours after the last loss |
-| Open positions | 3 | distinct instrument and side | block a new instrument |
+| Open positions | no cap, note above 5 (`open_positions_warn`) | distinct instrument and side | warning `many_open_positions` when the new trade makes more than 5; never a block |
 | Total open risk | 5% | sum of risk to stop of every open position plus the new trade | block |
 | Leverage | 10x / 20x | planned leverage of the new trade | warning / block |
 | Averaging down | off | new trade adds to a position with negative unrealized PnL | block unless `--allow-averaging` |
@@ -46,7 +46,7 @@ they change only through `config.toml`.
 
 ## Codes
 
-Blocks: `daily_loss_limit`, `loss_streak_pause`, `max_open_positions`, `total_open_risk`,
+Blocks: `daily_loss_limit`, `loss_streak_pause`, `total_open_risk`,
 `risk_per_trade_above_max`, `risk_above_hard_max`, `leverage_above_block`, `averaging_down`,
 `rr_below_minimum`, `below_min_size`, `reverse_risk_above_limit`, `liquidation_before_stop`,
 `liquidation_too_close`, `leverage_above_tier_limit`, `builder_code_missing`.

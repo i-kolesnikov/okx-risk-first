@@ -32,7 +32,7 @@ DEFAULTS: dict[str, Any] = {
         "max_consecutive_losses": 5,
         "min_rr_block": 1.5,
         "loss_pause_hours": 4,
-        "max_open_positions": 3,
+        "open_positions_warn": 5,       # no cap; warn above this many open positions
         "max_total_open_risk_pct": 5.0,
         "leverage_warn": 10,
         "leverage_block": 20,

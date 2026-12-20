@@ -182,7 +182,8 @@ def evaluate(
     # open positions
     open_risk = sum((p["_risk"] for p in open_pos), ZERO)
     open_risk_pct = open_risk / equity * 100
-    max_positions = int(limits["max_open_positions"])
+    # No cap on the number of positions; above this many the guard only warns.
+    warn_positions = int(limits.get("open_positions_warn", 5))
     max_total = D(limits["max_total_open_risk_pct"])
     for p in open_pos:
         if not p["has_stop"]:
@@ -232,10 +233,12 @@ def evaluate(
                     "message": f"Leverage {lever}x is above {limits['leverage_warn']}x: "
                                "liquidation gets close, check liq_check.py.",
                 })
-        if not same and len(open_pos) >= max_positions:
-            blocks.append({
-                "code": "max_open_positions",
-                "message": f"{len(open_pos)} positions are open; the limit is {max_positions}.",
+        after = len(open_pos) + (0 if same else 1)
+        if after > warn_positions:
+            warnings.append({
+                "code": "many_open_positions",
+                "message": f"This trade makes {after} open positions (more than {warn_positions}). "
+                           "Be careful: check correlation between them and the total open risk.",
             })
         losing = [p for p in same if p["_upl"] < 0]
         if losing:
@@ -269,7 +272,7 @@ def evaluate(
         "streak": {"consecutive_losses": streak, "limit": max_streak,
                    "pause_hours": float(limits["loss_pause_hours"]), "paused_until": paused_until},
         "open": {
-            "count": len(open_pos), "max": max_positions,
+            "count": len(open_pos), "warn_above": warn_positions,
             "risk_usd": _r(open_risk), "risk_pct": _r(open_risk_pct, 3),
             "max_risk_pct": float(max_total),
             "without_stop": sum(1 for p in open_pos if not p["has_stop"]),

@@ -37,7 +37,7 @@ def build_report(state: dict[str, Any], limits: dict[str, Any], now_ms: int) -> 
     positions = open_["positions"]
     no_stop = [p for p in positions if not p["has_stop"]]
     risk_left_pct = round(open_["max_risk_pct"] - open_["risk_pct"], 3)
-    slots_left = max(open_["max"] - open_["count"], 0)
+    many = open_["count"] > open_["warn_above"]
 
     actions: list[str] = []
     for p in no_stop:
@@ -47,8 +47,9 @@ def build_report(state: dict[str, Any], limits: dict[str, Any], now_ms: int) -> 
         actions.append(f"Daily loss limit reached: no new entries until {day['resets_at']}.")
     if streak["paused_until"]:
         actions.append(f"Loss-streak pause: no new entries until {streak['paused_until']}.")
-    if slots_left == 0:
-        actions.append("Position limit reached: a new instrument needs one position closed first.")
+    if many:
+        actions.append(f"{open_['count']} positions are open (more than {open_['warn_above']}): "
+                       "be careful, check correlation and the total open risk.")
     if risk_left_pct <= 0:
         actions.append("Total open risk is at the limit: no room for a new trade.")
     if not actions:
@@ -57,14 +58,14 @@ def build_report(state: dict[str, Any], limits: dict[str, Any], now_ms: int) -> 
     return {
         "ok": not res["blocked"],
         "blocked": res["blocked"],
-        "can_open_new_trade": not res["blocked"] and slots_left > 0 and risk_left_pct > 0,
+        "can_open_new_trade": not res["blocked"] and risk_left_pct > 0,
         "as_of": datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "equity_usd": float(round(state["equity"], 2)),
         "equity_basis": state.get("equity_basis"),
         "day": day,
         "streak": streak,
         "open": {
-            "count": open_["count"], "max": open_["max"], "slots_left": slots_left,
+            "count": open_["count"], "warn_above": open_["warn_above"], "many_positions": many,
             "risk_usd": open_["risk_usd"], "risk_pct": open_["risk_pct"],
             "max_risk_pct": open_["max_risk_pct"], "risk_left_pct": risk_left_pct,
             "without_stop": open_["without_stop"],

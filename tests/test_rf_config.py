@@ -10,7 +10,7 @@ def test_defaults_without_a_file(monkeypatch, tmp_path):
     monkeypatch.setattr(rf_config, "SKILL_ROOT", tmp_path)
     cfg = load_config()
     assert cfg["config_file"] is None and cfg["profile"] == "" and cfg["builder_code"] == ""
-    assert cfg["risk"]["risk_per_trade_pct"] == 1.0 and cfg["risk"]["max_open_positions"] == 3
+    assert cfg["risk"]["risk_per_trade_pct"] == 1.0 and cfg["risk"]["open_positions_warn"] == 5
 
 
 def test_example_config_matches_defaults(monkeypatch):
@@ -25,9 +25,9 @@ def test_file_overrides_and_hard_cap(tmp_path, monkeypatch):
     monkeypatch.delenv("OKX_AI_BUILDER_CODE", raising=False)
     path = tmp_path / "config.toml"
     path.write_text('builder_code = "Abc123"\n[risk]\nrisk_per_trade_pct = 4\n'
-                    'max_risk_per_trade_pct = 10.0\nmax_open_positions = 5\n')
+                    'max_risk_per_trade_pct = 10.0\nopen_positions_warn = 7\n')
     cfg = load_config(path)
-    assert cfg["builder_code"] == "Abc123" and cfg["risk"]["max_open_positions"] == 5
+    assert cfg["builder_code"] == "Abc123" and cfg["risk"]["open_positions_warn"] == 7
     assert cfg["risk"]["max_risk_per_trade_pct"] == 3.0            # cannot be raised above 3
     assert cfg["risk"]["risk_per_trade_pct"] == 3.0 and len(cfg["notes"]) == 2
     assert cfg["risk"]["daily_loss_limit_pct"] == 3.0              # untouched keys keep defaults

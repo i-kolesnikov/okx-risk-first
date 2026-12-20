@@ -24,7 +24,7 @@ def live_cfg(tmp_path):
 @pytest.fixture
 def demo_cfg(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('[risk]\nmax_open_positions = 3\n', encoding="utf-8")
+    path.write_text('[risk]\nopen_positions_warn = 5\n', encoding="utf-8")
     return str(path)
 
 

@@ -114,12 +114,24 @@ def test_pause_expires_and_a_win_resets_the_streak():
 
 
 # ── positions and total risk ─────────────────────────────────────────────────
-def test_max_open_positions():
-    three = [position(inst=f"{c}-USDT-SWAP", stop="59.9") for c in ("SOL", "BTC", "XRP")]
-    out = run(positions=three, new_trade=TRADE)
-    assert "max_open_positions" in codes(out["block_reasons"])
-    adding = run(positions=three, new_trade={**TRADE, "instId": "SOL-USDT-SWAP"})
-    assert "max_open_positions" not in codes(adding["block_reasons"])
+def test_open_positions_are_not_capped_only_warned_above_five():
+    coins = ("SOL", "BTC", "XRP", "ADA", "DOT")
+    small = {**TRADE, "instId": "ETH-USDT-SWAP", "risk_pct": Dec("0.1")}
+
+    def book(n):
+        return [position(inst=f"{c}-USDT-SWAP", sz="1", stop="60.9") for c in coins[:n]]
+
+    four = run(positions=book(3), new_trade=small)                # 4th position: silent
+    assert "max_open_positions" not in codes(four["block_reasons"])
+    assert "many_open_positions" not in codes(four["warnings"])
+    fifth = run(positions=book(4), new_trade=small)               # exactly 5: still silent
+    assert "many_open_positions" not in codes(fifth["warnings"])
+    sixth = run(positions=book(5), new_trade=small)               # more than 5: warning, no block
+    assert "many_open_positions" in codes(sixth["warnings"])
+    assert "max_open_positions" not in codes(sixth["block_reasons"])
+    assert sixth["open"]["warn_above"] == 5
+    adding = run(positions=book(5), new_trade={**small, "instId": "SOL-USDT-SWAP"})
+    assert "many_open_positions" not in codes(adding["warnings"])
     assert adding["new_trade"]["adds_to_existing_position"]
 
 
