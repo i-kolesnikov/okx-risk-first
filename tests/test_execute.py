@@ -9,7 +9,7 @@ from execute import new_run_id, split_sizes
 from okx_client import OkxClient, OkxError, OkxSafetyError, is_read_only
 
 NOW = 1797775200000
-CODE = "rftest001"
+CODE = "TESTCODE01"
 
 
 class FakeExchange(OkxClient):

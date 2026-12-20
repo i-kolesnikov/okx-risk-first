@@ -9,6 +9,9 @@ account limits, shows a preview and sends the order with an attached stop-loss o
 
 Built for intraday and swing trading, not scalping. `1R` = distance from entry to stop = the money at risk.
 
+> **Unofficial project.** Not affiliated with, endorsed by or sponsored by OKX. "OKX" is a
+> trademark of its owner and is used here only to name the exchange the tool works with.
+
 > Demo account by default; live trading is an explicit opt-in, see [Live mode](#live-mode). Not financial advice, see the [disclaimer](#disclaimer).
 
 ![Sizer output on recorded demo-account data](assets/demo-preview.png)
@@ -22,6 +25,7 @@ Built for intraday and swing trading, not scalping. `1R` = distance from entry t
 | `scripts/liq_check.py` | Liquidation price by OKX position tiers against the stop |
 | `scripts/guard.py` | Account limits before a new entry |
 | `scripts/execute.py` | Preview, then entry with stop-loss and take-profits after `--confirm` |
+| `scripts/close.py` | Closes a position at market with the Builder Code, after `--confirm` |
 | `scripts/daily_check.py` | Daily risk report |
 | `scripts/hedge_quote.py` | Put, collar and perp-short quotes for a spot holding |
 | `scripts/okx_client.py` | The single wrapper around the `okx` CLI |
@@ -35,6 +39,9 @@ The agent never calculates on its own: every number comes from a script.
 - `okx` CLI 1.5.3+: `npm install -g @okx_ai/okx-trade-cli`
 - An OKX demo account in Futures mode, with credentials set up by `okx config init`
 - Your AI Builder Code from <https://www.okx.com/agent-tradekit/builder>
+- An API key with **Read** and **Trade** permissions only. Never enable **Withdraw** for a key
+  used by an agent, and bind the key to your IP address where you can.
+- You meet the [eligibility](#eligibility) conditions.
 
 ## Install
 
@@ -77,6 +84,9 @@ python3 scripts/guard.py --inst SOL-USDT-SWAP --side long --risk-pct 1 --leverag
 
 # Daily risk report
 python3 scripts/daily_check.py
+
+# Close a position at market (preview first, then --confirm)
+python3 scripts/close.py --inst SOL-USDT-SWAP
 
 # Hedge quote for 50 SOL on spot, tolerated drawdown 20%, 30 days
 python3 scripts/hedge_quote.py --asset SOL --qty 50 --max-drawdown 20% --horizon 30
@@ -157,7 +167,7 @@ python3 scripts/execute.py --inst SOL-USDT-SWAP --side long --live --confirm  # 
 ## Verified on the OKX demo account
 
 Three trades went through the full cycle on 2026-12-20: preview, confirmation, entry, attached
-stop, take-profits, read-back from the exchange. Every order carried the test Builder Code in
+stop, take-profits, read-back from the exchange. Every order carried a Builder Code in
 `tag` and a client id with the `rf` prefix.
 
 | # | Trade | Fill | Stop | Exits |
@@ -188,9 +198,23 @@ account (`tests/fixtures/`).
 - A stop-loss attached to the entry gets no client id of its own (a CLI limitation); the entry,
   the take-profits and the trailing order do.
 
+## Eligibility
+
+You use this tool with your own OKX account and your own API key; the project never holds
+accounts, funds or keys for anyone. Use it only if all of this is true:
+
+- you are at least 18 years old;
+- you have your own verified OKX account and accepted the OKX Terms of Service;
+- you are not a resident of the United States or of any other location that OKX lists as
+  restricted, and OKX services are legal for you where you live;
+- you are not on any sanctions list.
+
+Derivatives are not available in every country. Checking that is your responsibility.
+
 ## Disclaimer
 
-This is a risk-management tool, not financial advice. It does not predict the market and does
+This is an independent open-source project, not an OKX product. It is a risk-management tool,
+not financial advice. It does not predict the market and does
 not guarantee profit. Stops can slip and exchanges can fail. You alone decide on and are
 responsible for every trade.
 

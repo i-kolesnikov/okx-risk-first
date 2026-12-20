@@ -43,7 +43,9 @@ user comes from the JSON a script printed.
    `--live` unless the user asked for the live account in this conversation. See
    [Live mode](#live-mode).
 6. **Orders go through the `okx` CLI only**, never through the MCP order tools: only the CLI
-   carries the AI Builder Code (`--aiBuilderCode`). The scripts do this for you.
+   carries the AI Builder Code (`--aiBuilderCode`). The scripts do this for you. Every order
+   that opens or closes a position goes through `execute.py` or `close.py`, so each one
+   carries the code.
 7. **A block is a block.** If a script returns `"blocked": true`, do not send, do not work
    around it. Explain the reasons and the alternatives from the JSON.
 
@@ -56,6 +58,8 @@ okx --demo account balance --json  # credentials work (set up with `okx config i
 ```
 
 If the last command fails, guide the user to `okx config init`. Never accept credentials in chat.
+When the user sets up a key, tell them once: Read and Trade permissions only, never Withdraw,
+and an IP binding where possible.
 
 The AI Builder Code is read from `config.toml` (`builder_code`) or the env variable
 `OKX_AI_BUILDER_CODE`. The user does not type it per order. Without it `execute.py` blocks.
@@ -66,11 +70,12 @@ The AI Builder Code is read from `config.toml` (`builder_code`) or the env varia
 |---|---|
 | Price, candles, instruments, funding | `okx-cex-market` |
 | Balance, positions, bills | `okx-cex-portfolio` |
-| Plain order, cancel, amend, close | `okx-cex-trade` |
-| Size from risk, R targets, guard limits, risk-checked entry, hedge quote | **this skill** |
+| Plain order, cancel, amend | `okx-cex-trade` |
+| Size from risk, R targets, guard limits, risk-checked entry, closing a position, hedge quote | **this skill** |
 
-Cancelling, amending and closing existing orders are done with `okx-cex-trade` commands, after
-the user agrees. This skill only opens risk-checked positions and reports on risk.
+Positions are closed with `scripts/close.py`, never with a plain `okx ... close`: the script
+puts the AI Builder Code on the closing order as well. Cancelling and amending existing orders
+is done with `okx-cex-trade` commands (they take no Builder Code), after the user agrees.
 
 ## Operation flow
 
@@ -126,6 +131,8 @@ Write values that start with a minus as `--stop=-2%`.
 | `scripts/hedge_quote.py` | READ | Put, collar and perp-short quotes for a spot holding |
 | `scripts/execute.py` | READ | Preview: guard + sizer + liquidation + the exact commands |
 | `scripts/execute.py --confirm` | **WRITE** | Sends the previewed orders. Only after an explicit yes |
+| `scripts/close.py --inst X` | READ | Preview of closing the position on X: size, PnL, the exact command |
+| `scripts/close.py --inst X --confirm` | **WRITE** | Closes at market with the Builder Code and cancels the pending TP/SL/trailing. Only after an explicit yes |
 
 Exit codes: `0` ok, `2` blocked, `1` error. Output is always JSON.
 
@@ -218,6 +225,8 @@ Then ask: "Send this order?" Send only on a clear yes.
 - **Trailing tranche** rejected by the exchange: that part stays under the main stop; trail it
   by hand by amending the stop, with the user's agreement each time.
 - Partial fill (post_only / ladder): take-profits are scaled to the filled size.
+- **Closing early**: run `close.py --inst <id>` (add `--side long|short` in hedge mode), show the
+  preview, and re-run with `--confirm` after a clear yes. The same `--live` rules apply.
 
 ## Entry modes
 
@@ -291,6 +300,11 @@ user choose; details in [`references/hedge-playbook.md`](references/hedge-playbo
 - [`references/hedge-playbook.md`](references/hedge-playbook.md): put, collar and perp hedge, linear and inverse options.
 
 ## Disclaimer
+
+Unofficial project: not affiliated with, endorsed by or sponsored by OKX. The user trades on
+their own verified OKX account and must be 18 or older, not a resident of the United States or
+of another location OKX lists as restricted, and not on a sanctions list. If the user says they
+do not meet these conditions, do not place orders for them.
 
 This is a risk-management tool, not financial advice. It does not predict the market and does
 not guarantee profit. Stops can slip, exchanges can fail, and the user alone decides on and is

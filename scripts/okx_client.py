@@ -15,7 +15,7 @@ Safety rules enforced here:
   ``--demo`` as a command argument.
 * Read-only by default. Write commands (orders, leverage changes, ...) are
   refused unless the caller passes ``allow_write=True``. Only ``execute.py``
-  does that, and only after the user confirmed the preview.
+  and ``close.py`` do that, and only after the user confirmed the preview.
 * The client never reads ``~/.okx/config.toml`` and never calls
   ``okx config show``. Credentials stay inside the CLI.
 
@@ -135,7 +135,7 @@ class OkxClient:
         if not is_read_only(args) and not allow_write:
             raise OkxSafetyError(
                 f"'okx {' '.join(words[:3])}' changes state; it needs allow_write=True "
-                "(only execute.py does that, after user confirmation)"
+                "(only execute.py and close.py do that, after user confirmation)"
             )
 
     def command_line(self, args: Sequence[str]) -> list[str]:
