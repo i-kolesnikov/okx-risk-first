@@ -689,6 +689,23 @@ def _reverse_alternatives(
     return out
 
 
+def account_equity(
+    balance: dict[str, Any], acct_lv: str, ccy: str, usd_value: bool = False
+) -> tuple[Decimal, str]:
+    """Deposit used for risk maths.
+
+    Multi-currency / portfolio margin (acctLv 3, 4): total account equity in USD.
+    Spot / futures mode (acctLv 1, 2): only the settlement currency backs a position.
+    """
+    if acct_lv in ("3", "4"):
+        return D(balance["totalEq"]), "totalEq (multi-currency margin)"
+    detail = next((x for x in balance.get("details", []) if x.get("ccy") == ccy), None)
+    if detail is None:
+        raise SizeError(f"No {ccy} balance in the trading account")
+    key = "eqUsd" if usd_value else "eq"
+    return D(detail[key]), f"{ccy} balance ({key})"
+
+
 # ── CLI ──────────────────────────────────────────────────────────────────────
 def gather_market(
     client: OkxClient, inst_id: str, side: str, mgn_mode: str, stop_text: str,
@@ -704,16 +721,8 @@ def gather_market(
     if equity_override:
         equity, basis = D(equity_override.strip().lstrip("$")), "override"
     else:
-        bal = client.balance()
-        if acct_lv in ("3", "4"):
-            equity, basis = D(bal["totalEq"]), "totalEq (multi-currency margin)"
-        else:
-            ccy = inst.settle_ccy
-            detail = next((x for x in bal.get("details", []) if x.get("ccy") == ccy), None)
-            if detail is None:
-                raise SizeError(f"No {ccy} balance in the trading account")
-            key = "eqUsd" if inst.kind == "inverse" else "eq"
-            equity, basis = D(detail[key]), f"{ccy} balance ({key})"
+        equity, basis = account_equity(client.balance(), acct_lv, inst.settle_ccy,
+                                       usd_value=inst.kind == "inverse")
 
     lever = leverage_override
     if lever is None and inst.kind != "spot":

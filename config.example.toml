@@ -1,0 +1,29 @@
+# okx-risk-first settings. Copy to config.toml (git-ignored) and edit.
+# No API keys here: credentials live only in the okx CLI (~/.okx/config.toml).
+
+# Your AI Builder Code (1-16 letters/digits). Sent with every order as --aiBuilderCode.
+# The env variable OKX_AI_BUILDER_CODE overrides it. It is public attribution, not a credential.
+builder_code = ""
+
+# okx CLI profile. Demo only in this version.
+profile = "demo"
+
+[risk]
+risk_per_trade_pct = 1.0          # default risk per trade, % of equity
+max_risk_per_trade_pct = 3.0      # hard cap, cannot be raised above 3
+daily_loss_limit_pct = 3.0        # new entries are blocked for the rest of the UTC day
+max_consecutive_losses = 3        # after this many losing trades in a row...
+loss_pause_hours = 4              # ...pause new entries for this long
+max_open_positions = 3
+max_total_open_risk_pct = 5.0     # sum of risk-to-stop over all open positions + the new one
+leverage_warn = 10
+leverage_block = 20
+allow_averaging_down = false      # adding to a losing position
+
+[liquidation]
+min_liq_to_stop_ratio = 1.5       # liquidation must be at least this many stop distances away
+safety_buffer_pct = 10.0          # the entry->liquidation distance is cut by this share first
+
+[sizing]
+atr_stop_bar = "4H"               # timeframe for atr1.5-style stops
+equity_ccy = "USDT"               # balance used as the deposit in single-currency accounts
