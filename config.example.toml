@@ -9,17 +9,46 @@ builder_code = ""
 # Every call is sent with --demo regardless of the profile.
 profile = ""
 
+# Trade preset used when --preset is not given. The skill is built for intraday and
+# swing trading, not scalping. 1R = entry->stop distance = the money at risk.
+default_preset = "swing"
+
+# Any preset value can be overridden per trade: --risk, --tp, --be-after, --stop.
+# tp: "<share>%@<target>" list; trail<k>atr = trailing stop with a callback of
+# k x ATR(14, 1D) fixed at entry. be_after: tp1 | <k>R | off.
+[presets.intraday]
+risk_pct = 0.75
+tp = "30%@2R, 70%@4R"
+be_after = "tp1"                  # move the stop to break-even after TP1
+min_rr_warn = 2.0                 # warn if R:R to the last take-profit is lower
+max_target_atr_daily = 3.0        # warn if a target needs more than 3 x ATR(14, 1D)
+
+[presets.swing]
+risk_pct = 1.0
+tp = "25%@2R, 25%@4R, 50%@trail2.5atr"
+be_after = "2R"
+min_rr_warn = 3.0
+max_target_atr_daily = 0.0        # 0 = no ATR distance warning
+
+[presets.runner]
+risk_pct = 0.5
+tp = "20%@3R, 80%@trail3atr"
+be_after = "tp1"
+min_rr_warn = 3.0
+max_target_atr_daily = 0.0
+
 [risk]
-risk_per_trade_pct = 1.0          # default risk per trade, % of equity
+risk_per_trade_pct = 1.0          # risk per trade with --preset none, % of equity
 max_risk_per_trade_pct = 3.0      # hard cap, cannot be raised above 3
 daily_loss_limit_pct = 3.0        # new entries are blocked for the rest of the UTC day
-max_consecutive_losses = 3        # after this many losing trades in a row...
+max_consecutive_losses = 5        # after this many losing trades in a row...
 loss_pause_hours = 4              # ...pause new entries for this long
 max_open_positions = 3
 max_total_open_risk_pct = 5.0     # sum of risk-to-stop over all open positions + the new one
 leverage_warn = 10
 leverage_block = 20
 allow_averaging_down = false      # adding to a losing position
+min_rr_block = 1.5                # block if R:R to the last take-profit is lower (--force-rr lifts it)
 
 [liquidation]
 min_liq_to_stop_ratio = 1.5       # liquidation must be at least this many stop distances away
@@ -28,3 +57,7 @@ safety_buffer_pct = 10.0          # the entry->liquidation distance is cut by th
 [sizing]
 atr_stop_bar = "4H"               # timeframe for atr1.5-style stops
 equity_ccy = "USDT"               # balance used as the deposit in single-currency accounts
+
+[stop]
+default_atr_mult = 1.5            # no --stop given: 1.5 x ATR(14) of the entry timeframe
+min_atr_mult_warn = 0.5           # warn if the stop is closer than 0.5 x ATR

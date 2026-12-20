@@ -43,7 +43,7 @@ from liq_check import check_liquidation, fetch_tiers  # noqa: E402
 from okx_client import OkxClient, OkxError  # noqa: E402
 from rf_config import ConfigError, load_config  # noqa: E402
 from size import (  # noqa: E402
-    Instrument, Request, SizeError, compute_plan, gather_market,
+    Instrument, SizeError, add_trade_arguments, build_request, compute_plan, gather_market,
 )
 from targets import (  # noqa: E402
     D, TargetError, join_signed_values, normalize_side, round_to_step,
@@ -130,6 +130,19 @@ def take_profit_command(
     return cmd
 
 
+def trailing_command(
+    inst: Instrument, side: str, sz: Decimal, spread: Decimal, td_mode: str, hedge: bool,
+    code: str,
+) -> list[str]:
+    """Trailing stop via the CLI (``algo trail``), which is what carries the Builder Code."""
+    cmd = [_module(inst), "algo", "trail", "--instId", inst.inst_id,
+           "--side", "sell" if side == "long" else "buy", "--sz", _s(sz),
+           "--callbackSpread", _s(spread), "--tdMode", td_mode]
+    cmd += ["--posSide", side] if hedge else ["--reduceOnly"]
+    cmd += ["--aiBuilderCode", code]
+    return cmd
+
+
 def leverage_command(inst: Instrument, lever: Decimal, mgn_mode: str, side: str, hedge: bool) -> list[str]:
     cmd = [_module(inst), "leverage", "--instId", inst.inst_id, "--lever", _s(lever),
            "--mgnMode", mgn_mode]
@@ -152,7 +165,7 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
     lever_req = D(args.leverage.lower().rstrip("x")) if args.leverage else None
     atr_bar = args.atr_bar or cfg["sizing"]["atr_stop_bar"]
 
-    mkt = gather_market(client, inst_id, side, args.mgn_mode, args.stop, atr_bar,
+    mkt = gather_market(client, inst_id, side, args.mgn_mode, args.stop or "", atr_bar,
                         args.equity, lever_req)
     inst = mkt.instrument
     hedge = mkt.pos_mode == "long_short_mode" and inst.kind != "spot"
@@ -177,13 +190,8 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
                 raise SizeError("--ladder-steps must be 2 or 3")
 
     risk_cfg = cfg["risk"]
-    req = Request(
-        side=side, entry=entry_arg, stop=args.stop, tp=args.tp,
-        risk=args.risk or f"{risk_cfg['risk_per_trade_pct']}%",
-        target_profit=args.target_profit, leverage=lever_req, mgn_mode=args.mgn_mode,
-        entry_type=entry_type, default_risk_pct=D(risk_cfg["risk_per_trade_pct"]),
-        max_risk_pct=D(risk_cfg["max_risk_per_trade_pct"]),
-    )
+    req = build_request(args, cfg, side=side, entry=entry_arg, entry_type=entry_type,
+                        leverage=lever_req)
     plan = compute_plan(req, mkt)
     blocks = [dict(b, source="sizer") for b in plan["block_reasons"]]
     warnings = [dict(w, source="sizer") for w in plan["warnings"]]
@@ -250,8 +258,12 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
     sz, stop = D(order["sz"]), D(order["slTriggerPx"])
     run_id = new_run_id(now_ms)
     tps = [(D(t["sz"]), D(t["tpTriggerPx"])) for t in order["takeProfits"]]
+    trails = [(D(t["sz"]), D(t["callbackSpread"])) for t in order.get("trailing", [])]
+    # exits in plan order: ("tp", price) or ("trail", callback spread)
+    exits = [("trail", D(str(t["callback_spread"]))) if t["type"] == "trailing"
+             else ("tp", D(str(t["price"]))) for t in plan["targets"]]
     shares = [D(t["share_pct"]) / 100 for t in plan["targets"]]
-    single_tp = tps[0][1] if len(tps) == 1 and tps[0][0] == sz else None
+    single_tp = tps[0][1] if len(tps) == 1 and not trails and tps[0][0] == sz else None
     commands: list[dict[str, Any]] = []
 
     def add(purpose: str, cmd: list[str], **extra: Any) -> None:
@@ -282,20 +294,34 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
             clOrdId=f"{run_id}e1", sz=_s(sz))
 
     if single_tp is None:
-        for i, (tp_sz, tp_px) in enumerate(tps):
-            add("take_profit",
-                take_profit_command(inst, side, tp_sz, tp_px, td_mode, hedge,
-                                    f"{run_id}t{i + 1}", code),
-                clOrdId=f"{run_id}t{i + 1}", sz=_s(tp_sz), after="entry_filled")
+        for i, t in enumerate(plan["targets"]):
+            part = D(str(t["sz"]))
+            if t["type"] == "trailing":
+                add("trailing_stop",
+                    trailing_command(inst, side, part, D(str(t["callback_spread"])), td_mode,
+                                     hedge, code),
+                    sz=_s(part), after="entry_filled", target=t["index"])
+            else:
+                add("take_profit",
+                    take_profit_command(inst, side, part, D(str(t["price"])), td_mode, hedge,
+                                        f"{run_id}t{i + 1}", code),
+                    clOrdId=f"{run_id}t{i + 1}", sz=_s(part), after="entry_filled",
+                    target=t["index"])
 
     follow_up = []
-    if "move_sl_to_be_after_tp1" in plan.get("flags", []):
+    be = plan.get("breakeven")
+    if be:
         follow_up.append(
-            "After TP1 fills, move the stop to break-even "
-            f"({order['px'] or plan['entry']['price']}): find the stop with "
+            f"Break-even ({be['after']}): when the mark price reaches {be['trigger_price']}, "
+            f"move the stop to {be['new_stop']}. Find the stop with "
             f"'okx {_module(inst)} algo orders --instId {inst.inst_id}' and amend it with "
             f"'okx {_module(inst)} algo amend --instId {inst.inst_id} --algoId <id> "
-            "--newSlTriggerPx <entry>'."
+            f"--newSlTriggerPx {be['new_stop']}'. Ask the user before amending."
+        )
+    if trails:
+        follow_up.append(
+            "Trailing tranche: if the trailing order is rejected, that part stays protected by "
+            "the stop-loss; trail it by hand by amending the stop with the same algo amend command."
         )
     preview.update({
         "run_id": run_id,
@@ -305,7 +331,8 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
                    "max_chase_pct": args.max_chase_pct} if mode == "ladder" else None,
         "exec": {"inst": inst_id, "side": side, "td_mode": td_mode, "hedge": hedge,
                  "sz": _s(sz), "stop": _s(stop), "lot": _s(inst.lot_sz), "tick": _s(inst.tick_sz),
-                 "shares": [_s(x) for x in shares], "tp_prices": [_s(p) for _, p in tps],
+                 "shares": [_s(x) for x in shares],
+                 "exits": [[kind, _s(val)] for kind, val in exits],
                  "single_tp": _s(single_tp) if single_tp is not None else None},
         "follow_up": follow_up,
         "next": "Show this preview to the user. Send only after an explicit yes, by re-running "
@@ -429,20 +456,27 @@ def send(preview: dict[str, Any], inst: Instrument, client: OkxClient, *,
                     report["errors"].append(f"Market fallback failed: {exc}")
 
     # take-profits for the filled size
-    tp_cmds = [c for c in preview["commands"] if c["purpose"] == "take_profit"]
+    tp_cmds = [c for c in preview["commands"] if c["purpose"] in ("take_profit", "trailing_stop")]
     if tp_cmds and filled > 0:
         shares = [D(x) for x in ex["shares"]]
         sizes = [D(c["sz"]) for c in tp_cmds] if filled == planned else split_sizes(filled, shares, lot)
-        for c, tp_sz, tp_px in zip(tp_cmds, sizes, ex["tp_prices"]):
+        for c, tp_sz, (kind, value) in zip(tp_cmds, sizes, ex["exits"]):
             if tp_sz <= 0:
                 continue
-            cmd = take_profit_command(inst, side, tp_sz, D(tp_px), td_mode, hedge, c["clOrdId"], code)
+            if kind == "trail":
+                cmd = trailing_command(inst, side, tp_sz, D(value), td_mode, hedge, code)
+                label = f"Trailing stop for TP{c.get('target')}"
+            else:
+                cmd = take_profit_command(inst, side, tp_sz, D(value), td_mode, hedge,
+                                          c["clOrdId"], code)
+                label = f"Take-profit {c['clOrdId']}"
             try:
                 log({**c, "command": display(client, cmd)}, _send(client, cmd))
             except (OkxError, ExecutionError) as exc:
                 report["errors"].append(
-                    f"Take-profit {c['clOrdId']} failed: {exc}. The position is still "
-                    "protected by the stop-loss.")
+                    f"{label} failed: {exc}. The position is still protected by the "
+                    "stop-loss" + ("; trail that part by hand by amending the stop."
+                                   if kind == "trail" else "."))
     elif tp_cmds:
         report["note"] = "Entry not filled: take-profits were not placed."
 
@@ -494,7 +528,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--side", required=True)
     p.add_argument("--mode", choices=["market", "post_only", "ladder"], default="market")
     p.add_argument("--entry", help="Limit price for post_only / top of the ladder")
-    p.add_argument("--stop", required=True)
+    p.add_argument("--stop", help="Default: 1.5 x ATR(14) of the entry timeframe")
     p.add_argument("--tp")
     p.add_argument("--risk")
     p.add_argument("--target-profit")
@@ -511,7 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fallback-market", action="store_true",
                    help="After the timeout send the unfilled size as a market order")
     p.add_argument("--allow-averaging", action="store_true")
-    p.add_argument("--config")
+    add_trade_arguments(p)
     p.add_argument("--confirm", action="store_true",
                    help="Send the orders. Only after the user approved the preview.")
     return p

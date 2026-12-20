@@ -197,8 +197,10 @@ def test_blocked_plans_are_not_sent_even_with_confirm(env, capsys, extra, expect
 
 
 def test_stop_is_mandatory(env, capsys):
-    with pytest.raises(SystemExit):
-        execute.main(["--inst", "SOL-USDT-SWAP", "--side", "long"], client=FakeExchange())
+    # no --stop: the default ATR stop is used, never "no stop"
+    code, out = run(capsys, FakeExchange(), base=["--inst", "SOL-USDT-SWAP", "--side", "long"])
+    assert code == 0 and "default 1.5 x ATR" in out["plan"]["stop"]["basis"]
+    assert FakeExchange.opt(out["commands"][0]["argv"], "--slTriggerPx")
     code, out = run(capsys, FakeExchange(), base=["--inst", "SOL-USDT-SWAP", "--side", "long", "--stop", "70"])
     assert code == 1 and "profit side" in out["error"]
 
@@ -219,7 +221,7 @@ def test_market_with_two_take_profits(env, capsys):
     assert order["builder_code_on_order"] and order["stop_attached"] and order["clOrdId_has_rf_prefix"]
     assert order["tag"] == CODE and order["state"] == "filled"
     assert all(FakeExchange.opt(w, "--aiBuilderCode") == CODE for w in fx.writes)
-    assert out["follow_up"] and "break-even" in out["follow_up"][0]
+    assert out["follow_up"] and "Break-even (tp1)" in out["follow_up"][0]
 
 
 def test_entry_rejection_stops_everything(env, capsys):

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -50,6 +51,36 @@ def tiers_replay_name(inst_type: str, td_mode: str, family: str) -> str:
     return f"public_position-tiers_{inst_type}_{td_mode}_{family}.json"
 
 
+def _ca_bundles() -> list[str]:
+    """Extra CA bundles for Python builds that ship without system roots (python.org on macOS)."""
+    found = [p for p in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt")
+             if os.path.isfile(p)]
+    try:
+        import certifi  # type: ignore[import-not-found]
+        found.append(certifi.where())
+    except ImportError:
+        pass
+    return found
+
+
+def _get_json(url: str, timeout: float) -> dict[str, Any]:
+    """HTTPS GET with certificate checks always on; retries with a known CA bundle."""
+    request = urllib.request.Request(url, headers={"User-Agent": "okx-risk-first"})
+    contexts: list[ssl.SSLContext | None] = [None]
+    last: Exception | None = None
+    while contexts:
+        context = contexts.pop(0)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout, context=context) as resp:  # noqa: S310
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.URLError as exc:
+            last = exc
+            if context is None and isinstance(exc.reason, ssl.SSLCertVerificationError):
+                contexts = [ssl.create_default_context(cafile=p) for p in _ca_bundles()]
+    assert last is not None
+    raise last
+
+
 def fetch_tiers(
     inst_type: str, td_mode: str, family: str, timeout: float = 8.0
 ) -> tuple[list[dict[str, Any]] | None, str]:
@@ -69,9 +100,7 @@ def fetch_tiers(
         )
         url = f"{base}/api/v5/public/position-tiers?{query}"
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "okx-risk-first"})
-            with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
-                payload = json.loads(resp.read().decode("utf-8"))
+            payload = _get_json(url, timeout)
         except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
             return None, f"position tiers unavailable ({type(exc).__name__})"
     if str(payload.get("code")) != "0" or not payload.get("data"):

@@ -30,6 +30,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from okx_client import OkxClient, OkxError, inst_type_of  # noqa: E402
+from rf_config import ConfigError, load_config, resolve_preset  # noqa: E402
 from targets import (  # noqa: E402
     D,
     TargetError,
@@ -47,11 +48,13 @@ from targets import (  # noqa: E402
 DEFAULT_RISK_PCT = Decimal("1")
 HARD_MAX_RISK_PCT = Decimal("3")
 RR_WARN = Decimal("5")
+MIN_RR_BLOCK = Decimal("1.5")
 ATR_MULT_WARN = Decimal("3")
 ATR_PERIOD = 14
 CANDLE_LIMIT = 30
 ZERO = Decimal(0)
 ONE = Decimal(1)
+TRAIL_KINDS = ("trail_atr", "trail_pct")
 
 
 class SizeError(ValueError):
@@ -146,6 +149,17 @@ class Request:
     default_risk_pct: Decimal = DEFAULT_RISK_PCT
     max_risk_pct: Decimal = HARD_MAX_RISK_PCT
     mmr: Decimal | None = None
+    preset: str | None = None
+    be_after: str = "off"                       # tp1 | <k>R | off
+    be_after_explicit: bool = False             # --be-after given: beats a flag inside --tp
+    min_rr_block: Decimal | None = MIN_RR_BLOCK  # block below this R:R to the last take-profit
+    force_rr: bool = False                      # --force-rr: turn that block into a warning
+    min_rr_warn: Decimal | None = None          # preset: warn below this R:R
+    max_target_atr_daily: Decimal | None = ATR_MULT_WARN  # warn beyond k x ATR(14, 1D); None = off
+    levels: tuple[Decimal, ...] = ()            # strong levels supplied by the user/agent
+    stop_buffer_atr: Decimal = ZERO             # structure stop: level -/+ k x ATR
+    default_stop_atr: Decimal = Decimal("1.5")  # no stop given: k x ATR of the entry timeframe
+    min_stop_atr: Decimal = Decimal("0.5")      # warn if the stop is closer than k x ATR
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -299,11 +313,29 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
     fee_out = mkt.taker  # stops and trigger take-profits execute as market orders
 
     # stop
-    if not req.stop or not req.stop.strip():
-        raise SizeError("A stop is mandatory: no stop, no trade")
+    stop_text = (req.stop or "").strip()
+    stop_basis = "given"
+    if not stop_text:
+        # No structural level supplied: fall back to k x ATR(14) of the entry timeframe.
+        if not mkt.atr_stop:
+            raise SizeError("A stop is mandatory: give --stop, or make ATR available for the "
+                            "default ATR stop")
+        stop_text = f"atr{_s(req.default_stop_atr)}"
+        stop_basis = f"default {_s(req.default_stop_atr)} x ATR({ATR_PERIOD}, {mkt.atr_stop_bar})"
     ctx = TradeContext(side=side, entry=entry, leverage=lever, equity=equity, atr=mkt.atr_stop)
-    stop_spec = parse_spec(req.stop)
-    stop = round_to_step(resolve_price(stop_spec, ctx, "stop"), inst.tick_sz)
+    stop_spec = parse_spec(stop_text)
+    stop_raw = resolve_price(stop_spec, ctx, "stop")
+    structure_level = None
+    if req.stop_buffer_atr > 0:
+        if stop_spec.kind != "price":
+            raise SizeError("--stop-buffer-atr needs the stop given as a price level")
+        if not mkt.atr_stop:
+            raise SizeError("ATR is not available for the stop buffer")
+        structure_level = stop_raw
+        stop_raw = stop_raw - d * req.stop_buffer_atr * mkt.atr_stop
+        stop_basis = (f"structure level {_s(structure_level)} + {_s(req.stop_buffer_atr)} x "
+                      f"ATR({ATR_PERIOD}, {mkt.atr_stop_bar})")
+    stop = round_to_step(stop_raw, inst.tick_sz)
     check_side(stop, ctx, "stop")
     ctx = replace(ctx, stop=stop)
     stop_move = abs(stop / entry - 1)
@@ -333,6 +365,10 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
             raise SizeError("Reverse mode needs at least one take-profit (--tp)")
         gain = -fee_in
         for lv in levels:
+            if lv.spec.kind in TRAIL_KINDS:
+                raise SizeError(
+                    "Reverse mode needs fixed take-profits: give --tp without trailing tranches"
+                )
             if lv.spec.kind in ("usd", "dep"):
                 raise SizeError(
                     f"Take-profit '{lv.spec.raw}' is itself a money amount; in reverse mode "
@@ -412,8 +448,11 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
     # take-profit tranches
     targets: list[dict[str, Any]] = []
     tp_orders: list[dict[str, str]] = []
-    allocated = ZERO
+    trail_orders: list[dict[str, str]] = []
+    allocated = fixed_sz = ZERO
     gross_profit = net_profit = weighted_r = ZERO
+    last_r: Decimal | None = None
+    first_fixed_px: Decimal | None = None
     for i, lv in enumerate(levels):
         last = i == len(levels) - 1
         if last and full_cover:
@@ -429,9 +468,43 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
                            "use fewer take-profits or a bigger position.",
             })
             continue
+        if lv.spec.kind in TRAIL_KINDS:
+            if inst.kind == "spot":
+                raise SizeError("Trailing tranches are supported for swaps and futures only")
+            if lv.spec.kind == "trail_atr":
+                if not mkt.atr_daily:
+                    raise SizeError("ATR(14, 1D) is not available for the trailing tranche")
+                spread = round_to_step(lv.spec.value * mkt.atr_daily, inst.tick_sz)
+                basis = f"{_s(lv.spec.value)} x ATR({ATR_PERIOD}, 1D) at entry"
+            else:
+                spread = round_to_step(lv.spec.value * entry, inst.tick_sz)
+                basis = f"{_s(lv.spec.value * 100)}% of the entry price"
+            spread = max(spread, inst.tick_sz)
+            if sz_i < inst.min_sz:
+                warnings.append({
+                    "code": "tranche_below_min_size",
+                    "message": f"TP{i + 1} size {sz_i} is below minSz {inst.min_sz}; "
+                               "it cannot be placed as a separate order.",
+                })
+            targets.append({
+                "index": i + 1, "input": lv.spec.raw, "type": "trailing",
+                "share_pct": _n(lv.fraction * 100), "sz": _px(sz_i),
+                "callback_spread": _px(spread), "callback_pct": _n(spread / entry * 100, 3),
+                "callback_r": _n(spread / abs(entry - stop), 2), "basis": basis,
+                "activation": "immediate",
+                "note": "Trails the best price by a fixed distance; it only ever tightens. "
+                        "Until it is tighter than the stop-loss, the stop-loss protects this part.",
+            })
+            trail_orders.append({"sz": _s(sz_i), "callbackSpread": _s(spread)})
+            continue
         price = round_to_step(resolve_price(lv.spec, ctx, "tp", notional_i), inst.tick_sz)
         check_side(price, ctx, "tp")
         view = describe(price, ctx, notional_i)
+        fixed_sz += sz_i
+        if first_fixed_px is None:
+            first_fixed_px = price
+        if view["r"] is not None and (last_r is None or view["r"] > last_r):
+            last_r = view["r"]
         fee_i = notional_i * (fee_in + inst.exit_fee_factor(entry, price) * fee_out)
         usd = view["usd"] or ZERO
         gross_profit += usd
@@ -445,12 +518,12 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
             })
         target = {
             "index": i + 1, "input": lv.spec.raw, "share_pct": _n(lv.fraction * 100),
-            "sz": _px(sz_i), "price": _px(price),
+            "type": "fixed", "sz": _px(sz_i), "price": _px(price),
             "pct_price": _n(view["pct_price"], 3), "pct_roe": _n(view["pct_roe"], 2),
             "usd": _n(usd), "usd_net": _n(usd - fee_i), "pct_dep": _n(view["pct_dep"], 3),
             "r": _n(view["r"], 2), "fee_usd": _n(fee_i),
         }
-        reach = _reachability(view, price, entry, d, ctx, mkt, inst)
+        reach = _reachability(view, price, entry, d, ctx, mkt, inst, req.max_target_atr_daily)
         if reach:
             target["warning"] = reach["message"]
             warnings.append({**reach, "target": i + 1})
@@ -461,10 +534,69 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
     rr = None
     if targets:
         rr = {
-            "gross": _n(weighted_r / allocated, 2) if allocated else None,
-            "net": _n(net_profit / risk_usd, 2),
+            "gross": _n(weighted_r / fixed_sz, 2) if fixed_sz else None,
+            "net": _n(net_profit / risk_usd, 2) if fixed_sz else None,
+            "to_last_tp": _n(last_r, 2),
             "covered_pct": _n(allocated / sz * 100),
+            "fixed_pct": _n(fixed_sz / sz * 100),
+            "trailing_pct": _n((allocated - fixed_sz) / sz * 100),
         }
+
+    # R:R rules. 1R = entry->stop distance; measured to the furthest fixed take-profit.
+    if last_r is not None:
+        if req.min_rr_block is not None and last_r < req.min_rr_block:
+            item = {
+                "code": "rr_below_minimum",
+                "message": f"R:R to the last take-profit is {last_r:.2f}, below the minimum "
+                           f"{req.min_rr_block}. Move the target, tighten the stop, or pass "
+                           "--force-rr to override.",
+            }
+            if req.force_rr:
+                warnings.append({**item, "message": item["message"].rsplit(" Move", 1)[0]
+                                 + " Allowed by --force-rr."})
+            else:
+                blocks.append(item)
+        elif req.min_rr_warn and last_r < req.min_rr_warn:
+            warnings.append({
+                "code": "rr_below_preset",
+                "message": f"R:R to the last take-profit is {last_r:.2f}; the "
+                           f"{req.preset or 'chosen'} preset expects at least {req.min_rr_warn}.",
+            })
+
+    # strong levels: a take-profit beyond the nearest one is likely to stall there
+    ahead = sorted((lv for lv in req.levels if d * (lv - entry) > 0), key=lambda x: d * x)
+    if ahead:
+        nearest = ahead[0]
+        for t in targets:
+            if t["type"] == "fixed" and d * (D(t["price"]) - nearest) > 0:
+                warnings.append({
+                    "code": "target_beyond_level", "target": t["index"],
+                    "message": f"TP{t['index']} {t['price']} is beyond the nearest strong level "
+                               f"{_s(nearest)}; price may stall there first.",
+                })
+
+    # break-even move
+    breakeven = None
+    be = (req.be_after or "off").lower()
+    if "move_sl_to_be_after_tp1" in flags and not req.be_after_explicit:
+        be = "tp1"
+    if be != "off":
+        if be == "tp1":
+            trigger = first_fixed_px
+        else:
+            trigger = round_to_step(entry + d * D(be.rstrip("r")) * abs(entry - stop), inst.tick_sz)
+        if trigger is not None:
+            be_px = round_to_step(entry * (1 + d * (fee_in + fee_out)), inst.tick_sz,
+                                  "up" if d > 0 else "down")
+            breakeven = {
+                "after": "tp1" if be == "tp1" else be.upper(),
+                "trigger_price": _px(trigger), "new_stop": _px(be_px),
+                "note": "When the mark price reaches the trigger, move the stop-loss to "
+                        "new_stop (entry plus fees). Not automatic: amend the stop then.",
+            }
+        else:
+            warnings.append({"code": "be_after_without_target",
+                             "message": "be_after=tp1 needs a fixed take-profit; ignored."})
 
     # generic warnings
     if stop_move < 3 * mkt.taker:
@@ -473,11 +605,12 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
             "message": f"Stop is {stop_move * 100:.3f}% away; fees take "
                        f"{fees_at_stop / risk_usd * 100:.0f}% of the risk budget.",
         })
-    if mkt.atr_stop and abs(entry - stop) < mkt.atr_stop / 2:
+    if mkt.atr_stop and abs(entry - stop) < mkt.atr_stop * req.min_stop_atr:
         warnings.append({
             "code": "stop_inside_noise",
-            "message": f"Stop distance {abs(entry - stop)} is under half of "
-                       f"ATR({ATR_PERIOD}, {mkt.atr_stop_bar}) = {mkt.atr_stop:.4f}.",
+            "message": f"Stop distance {abs(entry - stop)} is under {_s(req.min_stop_atr)} x "
+                       f"ATR({ATR_PERIOD}, {mkt.atr_stop_bar}) = {mkt.atr_stop:.4f}: "
+                       "normal noise can take it out.",
         })
     if entry_type == "market" and inst.max_mkt_sz and sz > inst.max_mkt_sz:
         warnings.append({
@@ -546,7 +679,9 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
         "warnings": warnings,
         **base,
         "stop": {
-            "input": stop_spec.raw, "price": _px(stop),
+            "input": stop_spec.raw, "price": _px(stop), "basis": stop_basis,
+            "structure_level": _px(structure_level),
+            "atr_multiple": _n(abs(entry - stop) / mkt.atr_stop, 2) if mkt.atr_stop else None,
             "pct_price": _n(stop_view["pct_price"], 3), "pct_roe": _n(stop_view["pct_roe"], 2),
             "usd": _n(stop_view["usd"]), "pct_dep": _n(stop_view["pct_dep"], 3), "r": -1.0,
             "distance": _px(abs(entry - stop)),
@@ -563,9 +698,11 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
             "budget_usd": _n(budget_usd), "budget_pct": _n(budget_pct, 3),
             "price_loss_usd": _n(price_loss), "fees_usd": _n(fees_at_stop),
         },
+        "preset": req.preset,
         "targets": targets,
         "flags": flags,
         "rr": rr,
+        "breakeven": breakeven,
         "fees": {
             "maker_rate": _px(mkt.maker), "taker_rate": _px(mkt.taker),
             "entry_rate": _px(fee_in), "exit_rate": _px(fee_out),
@@ -598,6 +735,7 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
             "slTriggerPx": _s(stop),
             "slTriggerPxType": "mark" if inst.kind != "spot" else "last",
             "takeProfits": tp_orders,
+            "trailing": trail_orders,
         }
     return result
 
@@ -605,16 +743,17 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
 def _reachability(
     view: dict[str, Decimal | None], price: Decimal, entry: Decimal, d: int,
     ctx: TradeContext, mkt: Market, inst: Instrument,
+    atr_mult: Decimal | None = ATR_MULT_WARN,
 ) -> dict[str, Any] | None:
     reasons: list[str] = []
     r = view["r"]
     if r is not None and r > RR_WARN:
         reasons.append(f"needs R:R {r:.1f} (above {RR_WARN})")
     atr = mkt.atr_daily
-    if atr and abs(price - entry) > ATR_MULT_WARN * atr:
+    if atr and atr_mult and abs(price - entry) > atr_mult * atr:
         reasons.append(
             f"is {abs(price - entry) / atr:.1f}x ATR({ATR_PERIOD}, 1D) away "
-            f"(above {ATR_MULT_WARN}x)"
+            f"(above {atr_mult}x)"
         )
     if not reasons:
         return None
@@ -629,7 +768,7 @@ def _reachability(
                         "pct_roe": _n(v["pct_roe"], 2), "r": _n(v["r"], 2)})
 
     if atr:
-        add(f"{ATR_MULT_WARN}x ATR(1D)", entry + d * ATR_MULT_WARN * atr)
+        add(f"{ATR_MULT_WARN}x ATR(1D)", entry + d * (atr_mult or ATR_MULT_WARN) * atr)
         add("1x ATR(1D)", entry + d * atr)
     if ctx.stop is not None:
         dist = abs(entry - ctx.stop)
@@ -729,16 +868,59 @@ def gather_market(
         lever = client.leverage(inst_id, mgn_mode, pos_side=side)
 
     atr_daily = wilder_atr(client.candles(inst_id, "1Dutc", CANDLE_LIMIT))
-    atr_stop = None
-    if parse_spec(stop_text).kind == "atr":
+    # ATR of the entry timeframe: default stop, stop buffer and the "stop inside noise" check.
+    needs_atr = not stop_text.strip() or parse_spec(stop_text).kind == "atr"
+    try:
         atr_stop = atr_daily if atr_bar == "1Dutc" else wilder_atr(
             client.candles(inst_id, atr_bar, CANDLE_LIMIT)
         )
+    except OkxError:
+        if needs_atr:
+            raise
+        atr_stop = None
     return Market(
         instrument=inst, bid=D(tick["bidPx"]), ask=D(tick["askPx"]), last=D(tick["last"]),
         maker=maker, taker=taker, equity=equity, equity_basis=basis, leverage=lever or ONE,
         atr_stop=atr_stop, atr_stop_bar=atr_bar if atr_stop else None, atr_daily=atr_daily,
         acct_lv=acct_lv, pos_mode=cfg.get("posMode"),
+    )
+
+
+def add_trade_arguments(p: argparse.ArgumentParser) -> None:
+    """Preset and rule flags shared by size.py and execute.py."""
+    p.add_argument("--preset", help="intraday | swing | runner | none (default: config default_preset)")
+    p.add_argument("--be-after", help="Move the stop to break-even after: tp1 | 2R | off")
+    p.add_argument("--force-rr", action="store_true",
+                   help="Allow a trade whose R:R to the last take-profit is below the minimum")
+    p.add_argument("--levels", help="Strong levels ahead, comma separated prices, e.g. 63.5,66")
+    p.add_argument("--stop-buffer-atr",
+                   help="Structure stop: push the --stop price level away by k x ATR (0.1-0.2)")
+    p.add_argument("--config", help="Path to config.toml")
+
+
+def build_request(
+    args: argparse.Namespace, cfg: dict[str, Any], *, side: str, entry: str,
+    entry_type: str | None, leverage: Decimal | None, mmr: Decimal | None = None,
+) -> Request:
+    """Merge the preset, the config limits and the command-line overrides into a Request."""
+    preset = resolve_preset(cfg, args.preset, risk=args.risk, tp=args.tp, be_after=args.be_after)
+    risk_cfg, stop_cfg = cfg["risk"], cfg["stop"]
+    levels = tuple(D(x) for x in (args.levels or "").replace(";", ",").split(",") if x.strip())
+    atr_cap = D(preset["max_target_atr_daily"])
+    return Request(
+        side=side, entry=entry, stop=args.stop or "", tp=preset["tp"], risk=preset["risk"],
+        target_profit=args.target_profit, leverage=leverage, mgn_mode=args.mgn_mode,
+        entry_type=entry_type, default_risk_pct=D(preset["risk_pct"]),
+        max_risk_pct=D(risk_cfg["max_risk_per_trade_pct"]), mmr=mmr,
+        preset=preset["name"], be_after=preset["be_after"],
+        be_after_explicit=preset["be_after_explicit"],
+        min_rr_block=D(risk_cfg["min_rr_block"]), force_rr=args.force_rr,
+        min_rr_warn=D(preset["min_rr_warn"]) or None,
+        max_target_atr_daily=atr_cap if atr_cap > 0 else None,
+        levels=levels,
+        stop_buffer_atr=D(args.stop_buffer_atr) if args.stop_buffer_atr else ZERO,
+        default_stop_atr=D(stop_cfg["default_atr_mult"]),
+        min_stop_atr=D(stop_cfg["min_atr_mult_warn"]),
     )
 
 
@@ -748,17 +930,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--side", required=True, help="long | short")
     p.add_argument("--entry", default="market", help="'market' or a limit price")
     p.add_argument("--entry-type", choices=["market", "limit", "post_only"])
-    p.add_argument("--stop", required=True, help="62.5 | -2%% | -20%%roe | atr1.5")
-    p.add_argument("--tp", help='e.g. "50%%@+5%%, 50%%@2R, move_sl_to_be_after_tp1"')
-    p.add_argument("--risk", help="1%% (of equity) or $100; default 1%%")
+    p.add_argument("--stop", help="62.5 | -2%% | -20%%roe | atr1.5 (default: 1.5 x ATR of --atr-bar)")
+    p.add_argument("--tp", help='e.g. "25%%@2R, 25%%@4R, 50%%@trail2.5atr" (default: preset)')
+    p.add_argument("--risk", help="1%% (of equity) or $100 (default: preset)")
     p.add_argument("--target-profit", help="Reverse mode: wanted net profit, e.g. $200")
     p.add_argument("--leverage", help="Planned leverage; default: current exchange setting")
     p.add_argument("--mgn-mode", choices=["cross", "isolated"], default="cross")
-    p.add_argument("--atr-bar", default="4H", help="Timeframe for ATR stops (default 4H)")
+    p.add_argument("--atr-bar", help="Entry timeframe for ATR stops (default: config, 4H)")
     p.add_argument("--equity", help="Override account equity in USD")
     p.add_argument("--mmr", help="Maintenance margin ratio for the liquidation estimate")
-    p.add_argument("--max-risk-pct", default=str(HARD_MAX_RISK_PCT))
-    p.add_argument("--profile", default="", help="okx CLI profile name; empty = CLI default profile (always --demo)")
+    p.add_argument("--profile", help="okx CLI profile name (default: config; always --demo)")
+    add_trade_arguments(p)
     return p
 
 
@@ -771,20 +953,17 @@ def main(argv: list[str] | None = None) -> int:
         side = normalize_side(args.side)
         inst_type_of(args.inst)
         lever = D(args.leverage.lower().rstrip("x")) if args.leverage else None
-        client = OkxClient(profile=args.profile)
+        cfg = load_config(args.config)
+        client = OkxClient(profile=args.profile if args.profile is not None else cfg["profile"])
         mkt = gather_market(
-            client, args.inst.upper(), side, args.mgn_mode, args.stop, args.atr_bar,
-            args.equity, lever,
+            client, args.inst.upper(), side, args.mgn_mode, args.stop or "",
+            args.atr_bar or cfg["sizing"]["atr_stop_bar"], args.equity, lever,
         )
-        req = Request(
-            side=side, entry=args.entry, stop=args.stop, tp=args.tp, risk=args.risk,
-            target_profit=args.target_profit, leverage=lever, mgn_mode=args.mgn_mode,
-            entry_type=args.entry_type, max_risk_pct=D(args.max_risk_pct),
-            mmr=D(args.mmr) if args.mmr else None,
-        )
+        req = build_request(args, cfg, side=side, entry=args.entry, entry_type=args.entry_type,
+                            leverage=lever, mmr=D(args.mmr) if args.mmr else None)
         result = compute_plan(req, mkt)
         code = 2 if result["blocked"] else 0
-    except (SizeError, TargetError, OkxError) as exc:
+    except (SizeError, TargetError, OkxError, ConfigError) as exc:
         result, code = {"ok": False, "blocked": False, "error": str(exc)}, 1
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code

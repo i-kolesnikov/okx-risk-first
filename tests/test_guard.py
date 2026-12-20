@@ -82,17 +82,33 @@ def test_daily_limit_is_configurable():
 
 
 # ── loss streak ──────────────────────────────────────────────────────────────
-def test_three_losses_in_a_row_pause_for_four_hours():
-    history = [closed(-10, 1), closed(-10, 30), closed(-10, 50), closed(+40, 70)]
+def test_five_losses_in_a_row_pause_for_four_hours():
+    history = [closed(-10, 1), closed(-10, 30), closed(-10, 50), closed(-10, 60),
+               closed(-10, 65), closed(+40, 70)]
     out = run(history=history, new_trade=TRADE)
     assert codes(out["block_reasons"]) == ["loss_streak_pause"]
-    assert out["streak"] == {"consecutive_losses": 3, "limit": 3, "pause_hours": 4.0,
+    assert out["streak"] == {"consecutive_losses": 5, "limit": 5, "pause_hours": 4.0,
                              "paused_until": "2026-12-20T17:00:00Z"}
 
 
+def test_four_losses_in_a_row_do_not_pause():
+    history = [closed(-10, 1), closed(-10, 30), closed(-10, 50), closed(-10, 60), closed(+40, 70)]
+    out = run(history=history, new_trade=TRADE)
+    assert out["ok"] and out["streak"]["consecutive_losses"] == 4
+    assert out["streak"]["paused_until"] is None
+
+
+def test_streak_limit_is_configurable():
+    out = run(history=[closed(-10, 1), closed(-10, 30), closed(-10, 50)], new_trade=TRADE,
+              limits={**LIMITS, "max_consecutive_losses": 3})
+    assert codes(out["block_reasons"]) == ["loss_streak_pause"]
+
+
 def test_pause_expires_and_a_win_resets_the_streak():
-    expired = run(history=[closed(-10, 5), closed(-10, 30), closed(-10, 50)])
-    assert expired["ok"] and expired["streak"]["consecutive_losses"] == 3
+    old = [closed(-10, 5 * 60), closed(-10, 6 * 60), closed(-10, 7 * 60), closed(-10, 8 * 60),
+           closed(-10, 9 * 60)]
+    expired = run(history=old)
+    assert expired["ok"] and expired["streak"]["consecutive_losses"] == 5
     reset = run(history=[closed(-10, 1), closed(+5, 2), closed(-10, 3), closed(-10, 4)])
     assert reset["ok"] and reset["streak"]["consecutive_losses"] == 1
 

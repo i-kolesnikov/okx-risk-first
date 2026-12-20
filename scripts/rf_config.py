@@ -15,11 +15,22 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS: dict[str, Any] = {
     "builder_code": "",
     "profile": "",
+    "default_preset": "swing",
+    "presets": {
+        # 1R = entry->stop distance = the money at risk. Intraday and swing, not scalping.
+        "intraday": {"risk_pct": 0.75, "tp": "30%@2R, 70%@4R", "be_after": "tp1",
+                     "min_rr_warn": 2.0, "max_target_atr_daily": 3.0},
+        "swing": {"risk_pct": 1.0, "tp": "25%@2R, 25%@4R, 50%@trail2.5atr", "be_after": "2R",
+                  "min_rr_warn": 3.0, "max_target_atr_daily": 0.0},
+        "runner": {"risk_pct": 0.5, "tp": "20%@3R, 80%@trail3atr", "be_after": "tp1",
+                   "min_rr_warn": 3.0, "max_target_atr_daily": 0.0},
+    },
     "risk": {
         "risk_per_trade_pct": 1.0,
         "max_risk_per_trade_pct": 3.0,
         "daily_loss_limit_pct": 3.0,
-        "max_consecutive_losses": 3,
+        "max_consecutive_losses": 5,
+        "min_rr_block": 1.5,
         "loss_pause_hours": 4,
         "max_open_positions": 3,
         "max_total_open_risk_pct": 5.0,
@@ -29,7 +40,9 @@ DEFAULTS: dict[str, Any] = {
     },
     "liquidation": {"min_liq_to_stop_ratio": 1.5, "safety_buffer_pct": 10.0},
     "sizing": {"atr_stop_bar": "4H", "equity_ccy": "USDT"},
+    "stop": {"default_atr_mult": 1.5, "min_atr_mult_warn": 0.5},
 }
+PRESET_KEYS = ("risk_pct", "tp", "be_after", "min_rr_warn", "max_target_atr_daily")
 
 
 class ConfigError(ValueError):
@@ -73,9 +86,11 @@ def parse_toml(text: str) -> dict[str, Any]:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        m = re.fullmatch(r"\[([A-Za-z0-9_]+)\]\s*(#.*)?", line)
+        m = re.fullmatch(r"\[([A-Za-z0-9_.]+)\]\s*(#.*)?", line)
         if m:
-            section = data.setdefault(m.group(1), {})
+            section = data
+            for part in m.group(1).split("."):
+                section = section.setdefault(part, {})
             continue
         if "=" not in line:
             raise ConfigError(f"Cannot parse config line: {line}")
@@ -84,9 +99,70 @@ def parse_toml(text: str) -> dict[str, Any]:
     return data
 
 
+def _copy(value: Any) -> Any:
+    return {k: _copy(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
+def _merge(base: dict[str, Any], extra: dict[str, Any]) -> None:
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+
+
+def normalize_be_after(value: Any) -> str:
+    """``tp1`` | ``<k>R`` | ``off``."""
+    s = str(value).strip().lower().replace(" ", "")
+    if s in ("off", "none", "no", "false", ""):
+        return "off"
+    if s == "tp1":
+        return "tp1"
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)r", s)
+    if m and Decimal(m.group(1)) > 0:
+        return f"{m.group(1)}R"
+    raise ConfigError(f"be_after must be tp1, <k>R (e.g. 2R) or off, got '{value}'")
+
+
+def resolve_preset(
+    cfg: dict[str, Any], name: str | None = None, *, risk: str | None = None,
+    tp: str | None = None, be_after: str | None = None,
+) -> dict[str, Any]:
+    """Pick a preset and apply command-line overrides (any explicit value wins)."""
+    chosen = (name or cfg.get("default_preset") or "").strip().lower()
+    presets = cfg.get("presets", {})
+    if chosen in ("", "none", "off"):
+        base: dict[str, Any] = {"risk_pct": cfg["risk"]["risk_per_trade_pct"], "tp": None,
+                                "be_after": "off", "min_rr_warn": 0.0,
+                                "max_target_atr_daily": 3.0}
+        chosen = "none"
+    elif chosen in presets:
+        base = dict(presets[chosen])
+        for key in PRESET_KEYS:
+            if key not in base:
+                raise ConfigError(f"Preset '{chosen}' has no '{key}'")
+    else:
+        raise ConfigError(f"Unknown preset '{chosen}' (available: {', '.join(sorted(presets))})")
+    max_pct = Decimal(str(cfg["risk"]["max_risk_per_trade_pct"]))
+    if Decimal(str(base["risk_pct"])) > max_pct:
+        raise ConfigError(f"Preset '{chosen}' risks more than the {max_pct}% per-trade maximum")
+    overridden = [k for k, v in (("risk", risk), ("tp", tp), ("be_after", be_after)) if v]
+    return {
+        "name": chosen,
+        "risk": risk or f"{base['risk_pct']}%",
+        "risk_pct": float(base["risk_pct"]),
+        "tp": tp or base["tp"],
+        "be_after": normalize_be_after(be_after if be_after else base["be_after"]),
+        "be_after_explicit": bool(be_after),
+        "min_rr_warn": float(base["min_rr_warn"]),
+        "max_target_atr_daily": float(base["max_target_atr_daily"]),
+        "overridden": overridden,
+    }
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     """Defaults <- config file (explicit path, $OKX_RF_CONFIG or <skill>/config.toml) <- env."""
-    cfg = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULTS.items()}
+    cfg = _copy(DEFAULTS)
     candidate = path or os.environ.get(CONFIG_ENV)
     file = Path(candidate) if candidate else SKILL_ROOT / "config.toml"
     if candidate and not file.is_file():
@@ -94,11 +170,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     cfg["config_file"] = None
     if file.is_file():
         loaded = parse_toml(file.read_text(encoding="utf-8"))
-        for key, value in loaded.items():
-            if isinstance(value, dict) and isinstance(cfg.get(key), dict):
-                cfg[key].update(value)
-            else:
-                cfg[key] = value
+        _merge(cfg, loaded)
         cfg["config_file"] = str(file)
 
     env_code = os.environ.get(BUILDER_ENV)
@@ -120,5 +192,12 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     for key in ("risk_per_trade_pct", "daily_loss_limit_pct", "max_total_open_risk_pct"):
         if Decimal(str(risk[key])) <= 0:
             raise ConfigError(f"risk.{key} must be positive")
+    for name, preset in cfg["presets"].items():
+        if Decimal(str(preset.get("risk_pct", 0))) <= 0:
+            raise ConfigError(f"presets.{name}.risk_pct must be positive")
+        if Decimal(str(preset["risk_pct"])) > Decimal(str(risk["max_risk_per_trade_pct"])):
+            preset["risk_pct"] = risk["max_risk_per_trade_pct"]
+            notes.append(f"presets.{name}.risk_pct was above the maximum and is clamped")
+        normalize_be_after(preset.get("be_after", "off"))
     cfg["notes"] = notes
     return cfg

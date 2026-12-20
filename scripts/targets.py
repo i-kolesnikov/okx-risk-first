@@ -9,6 +9,8 @@ Supported formats (long shown; for a short every sign flips):
     2R  -1R     R-multiple               entry + k * (entry - stop)
     +$100       profit/loss in USD       entry + usd / qty
     atr1.5      stop only                entry - 1.5 * ATR(14)
+    trail2.5atr take-profit tranche only: trailing stop, callback 2.5 * ATR(14, 1D)
+    trail3%     take-profit tranche only: trailing stop, callback 3% of price
 
 A percent without a suffix is a price move. An unsigned value takes the sign
 of its role: profit side for a take-profit, loss side for a stop.
@@ -37,7 +39,7 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-KINDS = ("price", "pct", "dep", "roe", "r", "usd", "atr")
+KINDS = ("price", "pct", "dep", "roe", "r", "usd", "atr", "trail_atr", "trail_pct")
 FLAGS = {
     "move_sl_to_be_after_tp1": "move_sl_to_be_after_tp1",
     "sl_to_be_after_tp1": "move_sl_to_be_after_tp1",
@@ -47,6 +49,9 @@ FLAGS = {
 _NUM = r"(\d+(?:\.\d+)?|\.\d+)"
 _SIGN = r"([+-])?"
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("trail_atr", re.compile(rf"^trail(?:ing)?{_NUM}\*?atr$")),
+    ("trail_atr", re.compile(rf"^trail(?:ing)?atr\*?{_NUM}$")),
+    ("trail_pct", re.compile(rf"^trail(?:ing)?{_NUM}%$")),
     ("atr", re.compile(rf"^-?atr\*?{_NUM}$")),
     ("atr", re.compile(rf"^-?{_NUM}\*?atr$")),
     ("r", re.compile(rf"^{_SIGN}{_NUM}r$")),
@@ -120,14 +125,16 @@ def parse_spec(text: str) -> Spec:
         if not m:
             continue
         groups = m.groups()
-        if kind in ("atr", "price"):
+        if kind in ("atr", "price", "trail_atr", "trail_pct"):
             sign, number = 0, groups[-1]
         else:
             sign = {"+": 1, "-": -1, None: 0}[groups[0]]
             number = groups[1]
         value = D(number)
-        if kind in ("pct", "dep", "roe"):
+        if kind in ("pct", "dep", "roe", "trail_pct"):
             value = value / Decimal(100)
+        if kind in ("trail_atr", "trail_pct") and value <= 0:
+            raise TargetError(f"Trailing callback must be positive: '{raw}'")
         if kind == "price" and value <= 0:
             raise TargetError(f"Price must be positive: '{raw}'")
         return Spec(kind=kind, value=value, sign=sign, raw=raw)
@@ -205,6 +212,11 @@ def resolve_price(
     if entry <= 0:
         raise TargetError("Entry price must be positive")
 
+    if spec.kind in ("trail_atr", "trail_pct"):
+        raise TargetError(
+            f"'{spec.raw}' is a trailing stop: it has no fixed price and is valid only as a "
+            "take-profit tranche"
+        )
     if spec.kind == "price":
         price = spec.value
     elif spec.kind == "atr":
