@@ -260,7 +260,10 @@ def test_swing_preview_uses_cli_trailing_with_builder_code(env, capsys):
     purposes = [c["purpose"] for c in out["commands"]]
     assert purposes == ["entry", "take_profit", "take_profit", "trailing_stop"]
     trail = out["commands"][-1]
-    assert trail["argv"][:3] == ["swap", "algo", "trail"]
+    assert trail["argv"][:3] == ["swap", "algo", "place"]
+    assert FakeExchange.opt(trail["argv"], "--ordType") == "move_order_stop"
+    assert FakeExchange.opt(trail["argv"], "--clOrdId").startswith("rf")
+    assert 2.5 < out["plan"]["rr"]["net"] <= 3.0 and out["plan"]["rr"]["gross"] == 3.0
     assert FakeExchange.opt(trail["argv"], "--aiBuilderCode") == CODE
     assert FakeExchange.opt(trail["argv"], "--callbackSpread") == str(
         out["plan"]["targets"][-1]["callback_spread"])
@@ -275,7 +278,8 @@ def test_swing_send_places_entry_two_tps_and_trailing(env, capsys):
     code, out = run_execute(capsys, fx, "--confirm", base=["--inst", "SOL-USDT-SWAP", "--side", "short"])
     assert code == 0 and out["ok"] and out["fully_filled"]
     kinds = [" ".join(w[:3]) if w[1] == "algo" else " ".join(w[:2]) for w in fx.writes]
-    assert kinds == ["swap place", "swap algo place", "swap algo place", "swap algo trail"]
+    assert kinds == ["swap place", "swap algo place", "swap algo place", "swap algo place"]
+    assert FakeExchange.opt(fx.writes[-1], "--ordType") == "move_order_stop"
     assert all(FakeExchange.opt(w, "--aiBuilderCode") == CODE for w in fx.writes)
     assert FakeExchange.opt(fx.writes[-1], "--side") == "buy"
     sizes = [Dec(FakeExchange.opt(w, "--sz")) for w in fx.writes]
@@ -283,7 +287,7 @@ def test_swing_send_places_entry_two_tps_and_trailing(env, capsys):
 
 
 def test_rejected_trailing_keeps_the_stop_and_reports(env, capsys):
-    fx = FakeExchange(reject={"swap algo trail": "Trailing not supported"})
+    fx = FakeExchange(reject_ord_type={"move_order_stop": "Trailing not supported"})
     code, out = run_execute(capsys, fx, "--confirm", base=["--inst", "SOL-USDT-SWAP", "--side", "long"])
     assert code == 1 and not out["ok"]
     assert any("Trailing stop" in e and "by hand" in e for e in out["errors"])

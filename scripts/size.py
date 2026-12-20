@@ -535,7 +535,9 @@ def compute_plan(req: Request, mkt: Market) -> dict[str, Any]:
     if targets:
         rr = {
             "gross": _n(weighted_r / fixed_sz, 2) if fixed_sz else None,
-            "net": _n(net_profit / risk_usd, 2) if fixed_sz else None,
+            # both figures cover the fixed take-profits only, against their share of the risk
+            "net": _n(net_profit / (risk_usd * fixed_sz / sz), 2) if fixed_sz else None,
+            "basis": "fixed take-profits only" if allocated > fixed_sz else "all take-profits",
             "to_last_tp": _n(last_r, 2),
             "covered_pct": _n(allocated / sz * 100),
             "fixed_pct": _n(fixed_sz / sz * 100),

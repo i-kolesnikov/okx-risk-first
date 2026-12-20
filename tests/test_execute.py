@@ -15,9 +15,11 @@ CODE = "rftest001"
 class FakeExchange(OkxClient):
     """Reads come from the recorded fixtures; writes are simulated in memory."""
 
-    def __init__(self, fill="full", pos_mode="long_short_mode", reject=None, bids=None):
+    def __init__(self, fill="full", pos_mode="long_short_mode", reject=None, bids=None,
+                 reject_ord_type=None):
         super().__init__(profile="demo", replay_dir=FIXTURES)
         self.fill, self.pos_mode, self.reject = fill, pos_mode, reject or {}
+        self.reject_ord_type = reject_ord_type or {}
         self.writes: list[list[str]] = []
         self.orders: dict[str, dict] = {}
         self.bids = list(bids or [])
@@ -53,6 +55,8 @@ class FakeExchange(OkxClient):
         kind = " ".join(words[:3] if words[1] == "algo" else words[:2])
         if kind in self.reject:
             return [{"sCode": "51000", "sMsg": self.reject[kind]}]
+        if self.opt(args, "--ordType") in self.reject_ord_type:
+            return [{"sCode": "51000", "sMsg": self.reject_ord_type[self.opt(args, "--ordType")]}]
         if kind in ("swap place", "spot place"):
             self.n += 1
             cl, sz, ord_type = self.opt(args, "--clOrdId"), self.opt(args, "--sz"), self.opt(args, "--ordType")

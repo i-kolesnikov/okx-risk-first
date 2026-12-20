@@ -132,14 +132,18 @@ def take_profit_command(
 
 def trailing_command(
     inst: Instrument, side: str, sz: Decimal, spread: Decimal, td_mode: str, hedge: bool,
-    code: str,
+    cl_id: str, code: str,
 ) -> list[str]:
-    """Trailing stop via the CLI (``algo trail``), which is what carries the Builder Code."""
-    cmd = [_module(inst), "algo", "trail", "--instId", inst.inst_id,
+    """Trailing stop through the CLI (``algo place --ordType move_order_stop``).
+
+    The CLI, unlike the MCP tool, carries the Builder Code; ``algo place`` also takes a
+    client id, which the older ``algo trail`` shortcut does not.
+    """
+    cmd = [_module(inst), "algo", "place", "--instId", inst.inst_id,
            "--side", "sell" if side == "long" else "buy", "--sz", _s(sz),
-           "--callbackSpread", _s(spread), "--tdMode", td_mode]
+           "--ordType", "move_order_stop", "--callbackSpread", _s(spread), "--tdMode", td_mode]
     cmd += ["--posSide", side] if hedge else ["--reduceOnly"]
-    cmd += ["--aiBuilderCode", code]
+    cmd += ["--clOrdId", cl_id, "--aiBuilderCode", code]
     return cmd
 
 
@@ -299,8 +303,9 @@ def build_preview(args: argparse.Namespace, cfg: dict[str, Any], client: OkxClie
             if t["type"] == "trailing":
                 add("trailing_stop",
                     trailing_command(inst, side, part, D(str(t["callback_spread"])), td_mode,
-                                     hedge, code),
-                    sz=_s(part), after="entry_filled", target=t["index"])
+                                     hedge, f"{run_id}t{i + 1}", code),
+                    clOrdId=f"{run_id}t{i + 1}", sz=_s(part), after="entry_filled",
+                    target=t["index"])
             else:
                 add("take_profit",
                     take_profit_command(inst, side, part, D(str(t["price"])), td_mode, hedge,
@@ -464,7 +469,8 @@ def send(preview: dict[str, Any], inst: Instrument, client: OkxClient, *,
             if tp_sz <= 0:
                 continue
             if kind == "trail":
-                cmd = trailing_command(inst, side, tp_sz, D(value), td_mode, hedge, code)
+                cmd = trailing_command(inst, side, tp_sz, D(value), td_mode, hedge,
+                                       c["clOrdId"], code)
                 label = f"Trailing stop for TP{c.get('target')}"
             else:
                 cmd = take_profit_command(inst, side, tp_sz, D(value), td_mode, hedge,
